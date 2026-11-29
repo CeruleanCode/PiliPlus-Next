@@ -186,10 +186,13 @@ class PlayerFocus extends StatelessWidget {
     if (event is KeyDownEvent) {
       switch (key) {
         case LogicalKeyboardKey.space:
-          if (plPlayerController.isLive || canPlay!()) {
-            if (hasPlayer) {
-              plPlayerController.onDoubleTapCenter();
-            }
+          // 播放器已存在就直接切换播放/暂停：点画面或播放键起播时
+          // videoDetailController.autoPlay 仍可能是 false，旧逻辑会误判成
+          // 「还没起播」而去调 handlePlay() 重新 setDataSource，空格看起来没反应。
+          if (hasPlayer) {
+            plPlayerController.onDoubleTapCenter();
+          } else if (!plPlayerController.isLive) {
+            canPlay!();
           }
           return true;
 
