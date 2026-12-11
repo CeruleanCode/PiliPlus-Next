@@ -1,6 +1,8 @@
-# 上游 Bug 分诊清单(截至 2026-10-01,共 79 组)
+# 上游 Bug 分诊清单(2026-10-01 建,2026-12-11 复核,共 79 组)
 
 > 来源:[bggRGjQaUbCoE/PiliPlus](https://github.com/bggRGjQaUbCoE/PiliPlus) 开放 issue 97 个(截至 2026-10-01)。明显同一问题已合并,组内保留最老 issue 号为代表,其余标注"重复",共合并 18 个重复报告。
+>
+> **2026-12-11 复核**:逐条对照当前代码重新判定,新增关闭 3 组(#2916、#2919、#3139),状态统计更新到文末;另补记本 fork 独有的修复(无对应上游 issue),见文末「十」。
 > 严重度排序:崩溃/卡死 > 功能失效 > 显示异常 > 体验问题。
 > 非 bug:本次 97 个 issue 中未发现纯功能请求;#2399(无障碍优化)与 #3036(举报入口重做)含改进建议成分,但因存在真实缺陷仍保留在清单中。
 >
@@ -19,7 +21,7 @@
 | 7 | #3036 | 举报链接登录死循环 | h5 举报 URL 去掉 platform=android&build 参数 | ✅ |
 | 8 | #3082 | 专栏 opus 空崩溃 | queryOpus 的 basic 缺失时回退 init() 默认值;渲染层兜底待做 | ✅ |
 | 9 | #3049 | 消息红点逻辑 | checkUnread 在关闭提醒/未登录时也清空角标 | ✅ |
-| 10 | #2916 (含 #3040) | 分 P 进度不保持 | 切 P 写入上集进度缓存,返回按历史恢复 | ⬜ |
+| 10 | #2916 (含 #3040) | 分 P 进度不保持 | 切 P 写入上集进度缓存,返回按历史恢复 | ✅ |
 
 ## 一、播放器(卡死/无声/解码/倍速/PIP)
 
@@ -35,7 +37,7 @@
 - ⬜ #2696 [功能失效] 音频焦点管理混乱 — 被第三方应用打断后不自动恢复;双击恢复与 seek 自动恢复后的焦点行为完全相反 (重复:#2702) | [中]
 - ⬜ #3084 [功能失效] 部分视频退出重进后无法播放 — 首次正常、二次进入失败 | [中]
 - ✅ #3086 [功能失效] 默认/蜂窝画质设为 240p 不生效 — 已修复:findAvailableVideoQuality 无更低档位时回落最低可用档 | [易]
-- ⬜ #2916 [功能失效] 切分 P 再切回后从头播放 — 进度未保持;听音频页切 P 后进度同样不同步 (重复:#3040) | [易]
+- ✅ #2916 [功能失效] 切分 P 再切回后从头播放 — 进度未保持;听音频页切 P 后进度同样不同步 (重复:#3040) — 已修复:`cacheLocalProgress()` 改读 `plPlayerController.positionInMilliseconds`(原来读 `playedTime`,那只是上次切清晰度的快照,一直看下去会过期),在线视频切 P/onClose 也写进 `GStorage.watchProgress`(按 cid 作键);切回时若服务端历史只有最后看的那个分 P,就走本地 per-cid 记录恢复(27b58e579) | [易]
 - ⬜ #3090 [功能失效] 定时关闭生效后循环播放失效 — 视频播完卡在结尾 | [中]
 - ⬜ #3052 [功能失效] 返回视频后 CC 字幕消失或被顶到异常位置 | [中]
 - ⬜ #2730 [功能失效] 电脑端部分视频无画面,需手动切换分辨率才加载 | [中]
@@ -115,12 +117,12 @@
 - ⬜ #2680 [功能失效] DLNA 投屏失败 — Android 13+ 缺本地网络/组播权限(`SocketException: Operation not permitted`) (重复:#2897) | [易]
 - ✅ #3036 [功能失效] 视频举报跳转 h5 页触发登录死循环 — 已修复:h5 举报 URL 去掉 platform=android&build 参数 | [易]
 - ✅ #3107 [功能失效] "哔哩发评反诈"联动异常 — 已修复:Java 侧 resolveActivity 判空 + Manifest queries 声明包可见性 | [易]
-- ⬜ #3139 [显示异常] 稍后再看按钮状态与稍后再看收藏夹实际状态不同步 | [易]
+- ✅ #3139 [显示异常] 稍后再看按钮状态与稍后再看收藏夹实际状态不同步 — 已修复:B 站没有单视频「是否已收藏」查询接口,改为 `GlobalData` 里 aid→bool 缓存(`setLater`/`isLater`,上限 800 条),`toViewLater`/`toViewDel` 成功后回写(8 个调用点自动同步),进视频页时再用 `seeYouLater(page:1, ps:40)` 第一页反推纠正 | [易]
 - ⬜ #3137 [功能失效] 被审计视频从收藏夹点击直接跳到上传者主页而非播放页 | [中]
 - 🚫 #3057 [功能失效] iOS 26/27 后台播放被打断(不在维护平台内) | [疑似上游系统变动]
 - 🚫 #2780 [显示异常] iOS 27 横屏瞬间画面拉满再缩回(不在维护平台内) | [疑似上游系统变动]
 - 🚫 #3108 [体验] 企业证书签名包前台播放弹灵动岛(与签名方式相关) | [难]
-- ⬜ #2919 [崩溃/卡死] Windows 保存图片概率性闪退 | [易]
+- ✅ #2919 [崩溃/卡死] Windows 保存图片概率性闪退 — 已修复:`ImageUtils.saveByteImg`/`saveFileImg` 桌面分支补 try/catch 兜底(原来无任何异常处理,IO/插件异常直接冒泡);截图 `pixelRatio` 由固定 3 改为按 4000×4000 像素封顶(4K 截图原来一次性分配几十 MB,是原生 OOM 闪退的合理成因);`toByteData` 返回 null 时提示而非 `!` 强解 | [易]
 - ⬜ #2814 [体验] 应用被杀后台后仍异常耗电 | [难]
 - 🚫 #2695 [体验] vivo 办公套件投屏音量 UI 问题 | [难]
 - 🚫 #3110 [崩溃/卡死] 笔记本息屏唤醒后黑屏 — 报告者自疑电脑问题 | [无法复现]
@@ -129,4 +131,13 @@
 
 ---
 
-**统计**:97 个 issue → 79 组(合并 18 个重复);播放器模块占比过半(52 个 issue),其中"卡死/画面冻结"类合计 10 个 issue,是优先投入方向;标"疑似上游API变动"的 4 组(#2402、#3106、#3022、#2779)建议先抓包对比官方客户端请求再动手。
+**统计**(2026-12-11 复核):97 个 issue → 79 组(合并 18 个重复);按 issue 行计当前 ✅ 18 / ⬜ 45 / 🚫 22(🔧 0),较建表时多关 3 组。播放器模块占比过半(52 个 issue),其中"卡死/画面冻结"类合计 10 个 issue,是优先投入方向;标"疑似上游API变动"的 4 组(#2402、#3106、#3022、#2779)建议先抓包对比官方客户端请求再动手。
+
+## 十、本 fork 独有修复(无对应上游 issue)
+
+- ✅ 精选页控制条被底栏遮挡 — 根因不在精选页:`lib/common/widgets/main_layout.dart` 的 `_RenderMainLayout.performLayout()` 把 body 按整窗高度布局,底栏只是**盖**在 body 上,所以 `Positioned(bottom:0)` 的控制条后两行沉到栏下。修法:`MainController` 新增 `final RxDouble bottomNavHeight = 0.0.obs;`,由 MainView 的 post-frame 回调回填实测高度,精选页整体 `Padding(bottom: navH)` 上抬;文字层/操作栏的底部留白改由 `_bottomInset`(竖屏 132 / 横屏 64)决定。
+- ✅ 精选页心跳每 5 秒抛 `type 'Null' is not a subtype of type 'Object'` — `VideoHttp.heartBeat` 的 `cid` 是 `required Object`(非空),而精选页 `playAt()` 调 `setDataSource` 时没传 aid/bvid/cid。已在 `lib/pages/feature_feed/controller.dart` 补传。
+- ✅ 精选页横竖屏切换崩溃 — `PageView` 在竖屏(Stack)与横屏(Row)两种结构间搬家时没有 GlobalKey 会重建 State,同一帧里出现"两个 PageView 挂同一个 controller"的断言。已加 `_pageViewKey` 走 reparent。
+- ✅ 精选页音量滑条让整条控制条变黑 — `Slider` 缺 Material 祖先,整块渲染失败报 "No Material widget found"。已包 `Material(type: MaterialType.transparency)`。
+- ✅ 播放器黑屏重试定时器泄漏 — `_scheduleBlackScreenRecovery` 的 `_blackScreenTimer` 在 `dispose()` 里没有取消,页面销毁后仍会触发 seek/reload。已补 cancel 并重置 `_blackScreenRetries`。
+- ✅ `auto_start.dart` 每次调用泄漏一块 UTF-16 传参缓冲区 — `_toUtf16` 用 `calloc` 分配但六个调用点从不 `free`。已改为走 `Allocator` + `using((arena) => ...)`。
