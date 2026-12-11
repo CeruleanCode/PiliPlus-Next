@@ -24,9 +24,9 @@ abstract final class AutoStart {
 
   static bool setEnabled(bool enable) => AutoStartOps.setEnabled(enable);
 
-  static Pointer<Uint16> _toUtf16(String s) {
+  static Pointer<Uint16> _toUtf16(String s, Allocator allocator) {
     final units = s.codeUnits;
-    final ptr = calloc<Uint16>(units.length + 1);
+    final ptr = allocator<Uint16>(units.length + 1);
     for (var i = 0; i < units.length; i++) {
       ptr[i] = units[i];
     }
@@ -34,6 +34,10 @@ abstract final class AutoStart {
     return ptr;
   }
 
+  /// 把 [s] 的 UTF-16 缓冲区限制在 [body] 的执行期内由 arena 释放。
+  /// 原先六个调用点都是内联传参，缓冲区从未 free，每次调用泄漏一条路径长度的内存。
+  static T _withUtf16<T>(String s, T Function(Pointer<Uint16> ptr) body) =>
+      using((arena) => body(_toUtf16(s, arena)));
 }
 
 typedef _RegOpenKeyExWNative =
@@ -129,12 +133,15 @@ abstract final class AutoStartOps {
   static bool get enabled {
     final phKey = calloc<IntPtr>();
     try {
-      if (_Advapi32.regOpenKeyExW(
-            AutoStart._hkeyCurrentUser,
-            AutoStart._toUtf16(AutoStart._subKey),
-            0,
-            AutoStart._keyRead,
-            phKey,
+      if (AutoStart._withUtf16(
+            AutoStart._subKey,
+            (subKey) => _Advapi32.regOpenKeyExW(
+              AutoStart._hkeyCurrentUser,
+              subKey,
+              0,
+              AutoStart._keyRead,
+              phKey,
+            ),
           ) !=
           AutoStart._errorSuccess) {
         return false;
@@ -142,18 +149,22 @@ abstract final class AutoStartOps {
       final type = calloc<Uint32>();
       final size = calloc<Uint32>();
       try {
-        return _Advapi32.regQueryValueExW(
-              phKey.value,
-              AutoStart._toUtf16(AutoStart._valueName),
-              nullptr.cast(),
-              type,
-              nullptr,
-              size,
+        return AutoStart._withUtf16(
+              AutoStart._valueName,
+              (valueName) => _Advapi32.regQueryValueExW(
+                phKey.value,
+                valueName,
+                nullptr.cast(),
+                type,
+                nullptr,
+                size,
+              ),
             ) ==
             AutoStart._errorSuccess;
       } finally {
-        calloc.free(type);
-        calloc.free(size);
+        calloc
+          ..free(type)
+          ..free(size);
         _Advapi32.regCloseKeyW(phKey.value);
       }
     } finally {
@@ -165,16 +176,19 @@ abstract final class AutoStartOps {
   static bool setEnabled(bool enable) {
     final phKey = calloc<IntPtr>();
     try {
-      if (_Advapi32.regCreateKeyExW(
-            AutoStart._hkeyCurrentUser,
-            AutoStart._toUtf16(AutoStart._subKey),
-            0,
-            nullptr,
-            AutoStart._regOptionNonVolatile,
-            AutoStart._keySetValue,
-            nullptr,
-            phKey,
-            nullptr,
+      if (AutoStart._withUtf16(
+            AutoStart._subKey,
+            (subKey) => _Advapi32.regCreateKeyExW(
+              AutoStart._hkeyCurrentUser,
+              subKey,
+              0,
+              nullptr,
+              AutoStart._regOptionNonVolatile,
+              AutoStart._keySetValue,
+              nullptr,
+              phKey,
+              nullptr,
+            ),
           ) !=
           AutoStart._errorSuccess) {
         return false;
@@ -182,25 +196,26 @@ abstract final class AutoStartOps {
       if (enable) {
         // quote the path so spaces are handled by the shell
         final exe = '"${Platform.resolvedExecutable}"';
-        final data = AutoStart._toUtf16(exe);
-        try {
-          return _Advapi32.regSetValueExW(
-                phKey.value,
-                AutoStart._toUtf16(AutoStart._valueName),
-                0,
-                AutoStart._regSz,
-                data.cast<Uint8>(),
-                (exe.codeUnits.length + 1) * 2,
-              ) ==
-              AutoStart._errorSuccess;
-        } finally {
-          calloc.free(data);
-        }
+        return AutoStart._withUtf16(
+          exe,
+          (data) => AutoStart._withUtf16(
+            AutoStart._valueName,
+            (valueName) => _Advapi32.regSetValueExW(
+              phKey.value,
+              valueName,
+              0,
+              AutoStart._regSz,
+              data.cast<Uint8>(),
+              (exe.codeUnits.length + 1) * 2,
+            ),
+          ),
+        ) ==
+            AutoStart._errorSuccess;
       }
       final deleted =
-          _Advapi32.regDeleteValueW(
-            phKey.value,
-            AutoStart._toUtf16(AutoStart._valueName),
+          AutoStart._withUtf16(
+            AutoStart._valueName,
+            (valueName) => _Advapi32.regDeleteValueW(phKey.value, valueName),
           ) ==
           AutoStart._errorSuccess;
       return deleted || !AutoStart.enabled;

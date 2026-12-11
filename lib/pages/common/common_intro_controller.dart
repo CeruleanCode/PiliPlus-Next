@@ -78,12 +78,49 @@ abstract class CommonIntroController extends GetxController
     super.onInit();
     final args = Get.arguments;
     heroTag = args['heroTag'];
+    _viewLaterArg = args['viewLater'];
     hasLater = RxBool(
-      args['viewLater'] ?? args['sourceType'] == SourceType.watchLater,
+      _viewLaterArg ?? args['sourceType'] == SourceType.watchLater,
     );
+    if (_viewLaterArg == null) {
+      // 本地缓存优先, 避免从列表页再次进入时按钮态闪回未选中
+      final cached = GlobalData().isLater(aid);
+      if (cached != null) hasLater.value = cached;
+      queryLaterState();
+    }
 
     queryVideoIntro();
     startTimer();
+  }
+
+  /// 路由是否显式带入了稍后再看状态(从稍后再看列表进入时为 true)
+  bool? _viewLaterArg;
+
+  /// #3139: 服务端没有"单个视频是否已在稍后再看"的查询接口,
+  /// 这里用第一页列表反推: 命中即已加入; 整页未满时未命中即可判定未加入。
+  Future<void> queryLaterState() async {
+    if (!isLogin) return;
+    final res = await UserHttp.seeYouLater(page: 1, ps: 40);
+    if (isClosed) return;
+    if (res case Success(:final response)) {
+      final list = response.list;
+      if (list == null) return;
+      final curAid = aid;
+      if (list.any((e) => e.aid == curAid)) {
+        hasLater.value = true;
+        GlobalData().setLater(curAid, true);
+      } else if (list.length < 40) {
+        hasLater.value = false;
+        GlobalData().setLater(curAid, false);
+      }
+    }
+  }
+
+  /// 切换分P/剧集后重新对齐稍后再看按钮态
+  void syncLaterState() {
+    if (_viewLaterArg != null) return;
+    final cached = GlobalData().isLater(aid);
+    if (cached != null) hasLater.value = cached;
   }
 
   void startTimer() {
@@ -155,7 +192,10 @@ abstract class CommonIntroController extends GetxController
     final res = await (hasLater.value
         ? UserHttp.toViewDel(aids: aid)
         : UserHttp.toViewLater(bvid: bvid));
-    if (res.isSuccess) hasLater.toggle();
+    if (res.isSuccess) {
+      hasLater.toggle();
+      GlobalData().setLater(aid, hasLater.value);
+    }
   }
 }
 

@@ -227,8 +227,21 @@ class FeatureFeedController extends GetxController {
         playerError.value = '这条推荐暂时取不到播放地址';
         return;
       }
+      final item = feedList[index];
       await playerController
-          .setDataSource(source, autoplay: autoplay, seekTo: Duration.zero)
+          .setDataSource(
+            source,
+            autoplay: autoplay,
+            seekTo: Duration.zero,
+            // aid/bvid/cid 必须带上:播放器心跳走
+            // VideoHttp.heartBeat(cid: required Object, ...),
+            // 不传就每 5 秒抛一次 "type 'Null' is not a subtype of type 'Object'",
+            // 顺带也补不上播放历史与进度。
+            aid: item.aid,
+            bvid: item.bvid,
+            cid: item.cid,
+            videoType: VideoType.ugc,
+          )
           .timeout(const Duration(seconds: 30));
       _fixFirstFrame(index);
     } catch (e) {

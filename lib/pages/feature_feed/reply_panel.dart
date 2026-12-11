@@ -31,7 +31,9 @@ import 'package:PiliPlus/pages/common/reply/reply_controller.dart';
 class FeatureReplyController extends ReplyController<MainListReply> {
   FeatureReplyController({required this.oid, required this.replyType});
 
+  @override
   final int oid;
+  @override
   final int replyType;
 
   @override

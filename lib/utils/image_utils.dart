@@ -256,17 +256,26 @@ abstract final class ImageUtils {
       }
     } else {
       SmartDialog.dismiss();
-      final savePath = await FilePicker.saveFile(
-        fileName: fileName,
-        bytes: Uint8List(0),
-      );
-      if (savePath == null) {
-        SmartDialog.showToast("取消保存");
-        return null;
+      // 上游 #2919: Windows 上"保存图片后闪退"。
+      // 桌面分支全程裸 await,插件(另开 isolate 跑 IFileSaveDialog)或磁盘写入
+      // 抛出任何异常都会一路冒泡到 Zone,release 下就是无声闪退 —— 这里兜住并回报。
+      try {
+        final savePath = await FilePicker.saveFile(
+          fileName: fileName,
+          bytes: Uint8List(0),
+        );
+        if (savePath == null) {
+          SmartDialog.showToast("取消保存");
+          return null;
+        }
+        await File(savePath.toFilePath()).writeAsBytes(bytes);
+        SmartDialog.showToast(' 已保存 ');
+        res = SaveResult(true, null);
+      } catch (e) {
+        debugPrint('saveByteImg failed: $e');
+        SmartDialog.showToast('保存失败：$e');
+        res = SaveResult(false, '$e');
       }
-      await File(savePath.toFilePath()).writeAsBytes(bytes);
-      SmartDialog.showToast(' 已保存 ');
-      res = SaveResult(true, null);
     }
     return res;
   }
@@ -290,16 +299,23 @@ abstract final class ImageUtils {
         skipIfExists: false,
       );
     } else {
-      final savePath = await FilePicker.saveFile(
-        fileName: fileName,
-        bytes: Uint8List(0),
-      );
-      if (savePath == null) {
-        SmartDialog.showToast("取消保存");
+      // 同上:桌面分支不能裸 await,异常必须在这里收口
+      try {
+        final savePath = await FilePicker.saveFile(
+          fileName: fileName,
+          bytes: Uint8List(0),
+        );
+        if (savePath == null) {
+          SmartDialog.showToast("取消保存");
+          return;
+        }
+        await file.moveOrCopy(savePath.toFilePath());
+        res = SaveResult(true, null);
+      } catch (e) {
+        debugPrint('saveFileImg failed: $e');
+        SmartDialog.showToast('保存失败：$e');
         return;
       }
-      await file.moveOrCopy(savePath.toFilePath());
-      res = SaveResult(true, null);
     }
     if (needToast) {
       if (res.isSuccess) {

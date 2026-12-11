@@ -18,6 +18,7 @@ import 'package:PiliPlus/utils/accounts.dart';
 import 'package:PiliPlus/utils/accounts/account.dart';
 import 'package:PiliPlus/utils/app_sign.dart';
 import 'package:PiliPlus/utils/global_data.dart';
+import 'package:PiliPlus/utils/id_utils.dart';
 import 'package:PiliPlus/utils/wbi_sign.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
@@ -183,6 +184,10 @@ abstract final class UserHttp {
       options: Options(contentType: Headers.formUrlEncodedContentType),
     );
     if (res.data['code'] == 0) {
+      GlobalData().setLater(
+        aid is int ? aid : (bvid == null ? null : IdUtils.bv2av(bvid)),
+        true,
+      );
       SmartDialog.showToast('yeah！稍后再看');
       return const Success(null);
     } else {
@@ -203,6 +208,17 @@ abstract final class UserHttp {
       options: Options(contentType: Headers.formUrlEncodedContentType),
     );
     if (res.data['code'] == 0) {
+      if (aids is int) {
+        GlobalData().setLater(aids, false);
+      } else if (aids is String) {
+        for (final e in aids.split(',')) {
+          GlobalData().setLater(int.tryParse(e.trim()), false);
+        }
+      } else if (aids is Iterable) {
+        for (final e in aids) {
+          GlobalData().setLater(int.tryParse('$e'), false);
+        }
+      }
       SmartDialog.showToast('yeah！成功移除');
       return const Success(null);
     } else {

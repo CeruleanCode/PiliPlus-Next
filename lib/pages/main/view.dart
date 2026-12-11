@@ -24,7 +24,6 @@ import 'package:PiliPlus/pages/mine/controller.dart';
 import 'package:PiliPlus/pages/mine/view.dart';
 import 'package:PiliPlus/utils/extension/get_ext.dart';
 import 'package:material_design_icons_flutter/material_design_icons_flutter.dart';
-import 'package:PiliPlus/utils/extension/size_ext.dart';
 import 'package:PiliPlus/utils/storage.dart';
 import 'package:flutter/services.dart';
 import 'package:get/get.dart';
@@ -163,6 +162,10 @@ class _MainAppState extends PopScopeState<MainApp>
       // 底栏末尾追加「更多」:竖屏/窄窗口下，设置、账号、主题等入口都收进 dock
       void onSelected(int index) {
         if (index == barsLen) {
+          // 竖屏「搜索」已从更多栏移到主底栏
+          _closeDock();
+          Get.toNamed('/search');
+        } else if (index == barsLen + 1) {
           _toggleDock();
         } else {
           _closeDock();
@@ -171,6 +174,7 @@ class _MainAppState extends PopScopeState<MainApp>
       }
 
       const moreIcon = Icon(Icons.more_horiz);
+      const searchIcon = Icon(Icons.search_outlined);
 
       if (_mainController.floatingNavBar) {
         bottomNav = Obx(
@@ -184,6 +188,11 @@ class _MainAppState extends PopScopeState<MainApp>
                   icon: _buildIcon(type: e),
                   selectedIcon: _buildIcon(type: e, selected: true),
                 ),
+              ),
+              const FloatingNavigationDestination(
+                label: '搜索',
+                icon: searchIcon,
+                selectedIcon: searchIcon,
               ),
               const FloatingNavigationDestination(
                 label: '更多',
@@ -206,6 +215,11 @@ class _MainAppState extends PopScopeState<MainApp>
                   icon: _buildIcon(type: e),
                   selectedIcon: _buildIcon(type: e, selected: true),
                 ),
+              ),
+              const NavigationDestination(
+                label: '搜索',
+                icon: searchIcon,
+                selectedIcon: searchIcon,
               ),
               const NavigationDestination(
                 label: '更多',
@@ -231,6 +245,11 @@ class _MainAppState extends PopScopeState<MainApp>
                   icon: _buildIcon(type: e),
                   activeIcon: _buildIcon(type: e, selected: true),
                 ),
+              ),
+              const BottomNavigationBarItem(
+                label: '搜索',
+                icon: searchIcon,
+                activeIcon: searchIcon,
               ),
               const BottomNavigationBarItem(
                 label: '更多',
@@ -270,6 +289,15 @@ class _MainAppState extends PopScopeState<MainApp>
     return bottomNav;
   }
 
+  bool _sideDockOpen = false;
+  final LayerLink _sideDockLink = LayerLink();
+
+  void _toggleSideDock() => setState(() => _sideDockOpen = !_sideDockOpen);
+
+  void _closeSideDock() {
+    if (_sideDockOpen) setState(() => _sideDockOpen = false);
+  }
+
   bool _dockOpen = false;
   double _barHeight = 0;
   final GlobalKey _barKey = GlobalKey();
@@ -292,11 +320,6 @@ class _MainAppState extends PopScopeState<MainApp>
     }
 
     final entries = <({String label, Widget icon, void Function() onTap})>[
-      (
-        label: '搜索',
-        icon: const Icon(Icons.search_outlined),
-        onTap: () => go(() => Get.toNamed('/search')),
-      ),
       (
         label: '消息',
         icon: const Icon(Icons.notifications_none),
@@ -410,6 +433,96 @@ class _MainAppState extends PopScopeState<MainApp>
     );
   }
 
+  /// 横版侧边栏三点按钮弹出的悬浮栏：图标在左、文字在右，整行都是点击区
+  Widget _buildSideDock(BuildContext context) {
+    final colorScheme = _colorScheme;
+
+    void go(void Function() action) {
+      _closeSideDock();
+      action();
+    }
+
+    return Obx(() {
+      final anonymity = MineController.anonymity.value;
+      final entries = <({String label, Widget icon, void Function() onTap})>[
+        (
+          label: '切换账号',
+          icon: const Icon(Icons.switch_account_outlined),
+          onTap: () =>
+              go(() => LoginPageController.switchAccountDialog(context)),
+        ),
+        (
+          label: anonymity ? '退出无痕' : '无痕模式',
+          icon: anonymity
+              ? const Icon(MdiIcons.incognito)
+              : const Icon(MdiIcons.incognitoOff),
+          onTap: () => go(MineController.onChangeAnonymity),
+        ),
+        if (GStorage.reply != null)
+          (
+            label: '评论记录',
+            icon: const Icon(Icons.message_outlined),
+            onTap: () => go(() => Get.toNamed('/myReply')),
+          ),
+      ];
+
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+        decoration: BoxDecoration(
+          color: colorScheme.surfaceContainerHigh,
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(
+            color: colorScheme.outline.withValues(alpha: 0.12),
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.18),
+              blurRadius: 24,
+              offset: const Offset(0, 8),
+            ),
+          ],
+        ),
+        child: IntrinsicWidth(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: entries
+              .map(
+                (e) => InkWell(
+                  borderRadius: BorderRadius.circular(12),
+                  onTap: e.onTap,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(10, 9, 16, 9),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        IconTheme.merge(
+                          data: IconThemeData(
+                            size: 20,
+                            color: colorScheme.onSurfaceVariant,
+                          ),
+                          child: e.icon,
+                        ),
+                        const SizedBox(width: 10),
+                        Text(
+                          e.label,
+                          style: TextStyle(
+                            fontSize: 13,
+                            color: colorScheme.onSurface,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              )
+              .toList(),
+          ),
+        ),
+      );
+    });
+  }
+
   Widget _sideBar() {
     // 非竖屏一律用侧边栏(桌面窗口与手机/平板横屏),竖屏才用底部导航
     return _desktopSideBar();
@@ -422,6 +535,7 @@ class _MainAppState extends PopScopeState<MainApp>
         final selectedIndex = _mainController.selectedIndex.value;
 
         void gotoTab(NavigationBarType type) {
+          _closeSideDock();
           final index = navigationBars.indexOf(type);
           if (index != -1) {
             _mainController.setIndex(index);
@@ -481,6 +595,21 @@ class _MainAppState extends PopScopeState<MainApp>
               msgBadge(_mainController),
               tabBtn(.mine),
               const Spacer(),
+              // 账号 / 无痕 / 评论记录收进这个三点按钮的侧边悬浮栏
+              CompositedTransformTarget(
+                link: _sideDockLink,
+                child: IconButton(
+                  tooltip: '更多',
+                  onPressed: _toggleSideDock,
+                  iconSize: 24,
+                  icon: AnimatedRotation(
+                    turns: _sideDockOpen ? 0.25 : 0,
+                    duration: _dockDuration,
+                    curve: Curves.easeInOutCubic,
+                    child: const Icon(Icons.more_horiz),
+                  ),
+                ),
+              ),
               IconButton(
                 tooltip: '设置',
                 onPressed: () =>
@@ -496,33 +625,7 @@ class _MainAppState extends PopScopeState<MainApp>
                   icon: mineController.themeType.value.icon,
                 ),
               ),
-              IconButton(
-                tooltip: '切换账号',
-                onPressed: () =>
-                    LoginPageController.switchAccountDialog(context),
-                iconSize: 24,
-                icon: const Icon(Icons.switch_account_outlined),
-              ),
-              Obx(
-                () {
-                  final anonymity = MineController.anonymity.value;
-                  return IconButton(
-                    tooltip: "${anonymity ? '退出' : '进入'}无痕模式",
-                    onPressed: MineController.onChangeAnonymity,
-                    iconSize: 24,
-                    icon: anonymity
-                        ? const Icon(MdiIcons.incognito)
-                        : const Icon(MdiIcons.incognitoOff),
-                  );
-                },
-              ),
-              if (GStorage.reply != null)
-                IconButton(
-                  tooltip: '评论记录',
-                  onPressed: () => Get.toNamed('/myReply'),
-                  iconSize: 24,
-                  icon: const Icon(Icons.message_outlined),
-                ),
+              SizedBox(height: 8 + _padding.bottom),
             ],
           ),
         );
@@ -537,6 +640,10 @@ class _MainAppState extends PopScopeState<MainApp>
     // 这里每次 build 都按实时尺寸重算（不再放到 didChangeDependencies 里），
     // 拖动窗口边缘缩放时布局会立刻跟上，不会慢一拍或整块跳变。
     _mainController.useBottomNav = size.width < 600 || size.height < 520;
+    if (_mainController.useBottomNav && _sideDockOpen) {
+      // 切回竖屏时收起侧边悬浮栏，避免再切回来时残留展开状态
+      WidgetsBinding.instance.addPostFrameCallback((_) => _closeSideDock());
+    }
 
     Widget child;
     if (_mainController.mainTabBarView) {
@@ -590,12 +697,63 @@ class _MainAppState extends PopScopeState<MainApp>
       ),
     );
 
+    if (!_mainController.useBottomNav) {
+      // 横版：三点按钮侧边弹出的悬浮栏
+      child = Stack(
+        // 悬浮栏要能画到侧边栏外侧
+        clipBehavior: Clip.none,
+        children: [
+          Positioned.fill(child: child),
+          if (_sideDockOpen)
+            Positioned.fill(
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: _closeSideDock,
+              ),
+            ),
+          CompositedTransformFollower(
+            link: _sideDockLink,
+            showWhenUnlinked: false,
+            // 面板底边对齐按钮底边，向上生长，不会顶出屏幕
+            targetAnchor: Alignment.bottomRight,
+            followerAnchor: Alignment.bottomLeft,
+            offset: const Offset(6, 0),
+            child: IgnorePointer(
+              ignoring: !_sideDockOpen,
+              child: AnimatedOpacity(
+                duration: _dockDuration,
+                curve: Curves.easeOutCubic,
+                opacity: _sideDockOpen ? 1 : 0,
+                child: AnimatedScale(
+                  duration: _dockDuration,
+                  curve: Curves.easeOutCubic,
+                  scale: _sideDockOpen ? 1 : 0.15,
+                  alignment: Alignment.bottomLeft,
+                  child: AnimatedSlide(
+                    duration: _dockDuration,
+                    curve: Curves.easeOutCubic,
+                    offset: _sideDockOpen
+                        ? Offset.zero
+                        : const Offset(-0.12, 0),
+                    child: _buildSideDock(context),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      );
+    }
+
     if (_mainController.useBottomNav) {
       // 记录底栏实际高度,dock 要贴在它正上方
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
         final box = _barKey.currentContext?.findRenderObject() as RenderBox?;
         final h = box?.size.height ?? 0;
+        if ((_mainController.bottomNavHeight.value - h).abs() > 0.5) {
+          _mainController.bottomNavHeight.value = h;
+        }
         if ((h - _barHeight).abs() > 0.5) {
           setState(() => _barHeight = h);
         }

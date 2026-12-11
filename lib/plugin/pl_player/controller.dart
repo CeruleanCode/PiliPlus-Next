@@ -1718,6 +1718,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       IOSPipHelper.dispose();
     }
     _timer?.cancel();
+    _blackScreenTimer?.cancel();
+    _blackScreenTimer = null;
+    _blackScreenRetries = 0;
     // _position.close();
     // _playerEventSubs?.cancel();
     // _sliderPosition.close();

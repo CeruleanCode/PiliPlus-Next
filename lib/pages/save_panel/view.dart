@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:PiliPlus/common/assets.dart';
 import 'package:PiliPlus/common/constants.dart';
 import 'package:PiliPlus/common/style.dart';
@@ -301,10 +303,25 @@ class _SavePanelState extends State<SavePanel> {
       final boundary =
           boundaryKey.currentContext!.findRenderObject()
               as RenderRepaintBoundary;
-      final image = await boundary.toImage(pixelRatio: 3);
+      // 上游 #2919: 固定 pixelRatio 3 在 4K 长图上会分配上百 MB 位图,
+      // Windows 上直接是原生 OOM 闪退(Dart 层 catch 不到)。
+      // 按输出像素总数封顶,保证单张图不超过约 4000x4000。
+      final size = boundary.size;
+      const maxPixels = 4000.0 * 4000.0;
+      const rawRatio = 3.0;
+      final ratio = math.min(
+        rawRatio,
+        math.sqrt(maxPixels / math.max(1, size.width * size.height)),
+      );
+      final image = await boundary.toImage(pixelRatio: ratio);
       final byteData = await image.toByteData(format: .png);
       image.dispose();
-      final pngBytes = byteData!.buffer.asUint8List();
+      final pngBytes = byteData?.buffer.asUint8List();
+      if (pngBytes == null) {
+        SmartDialog.dismiss();
+        SmartDialog.showToast('保存失败：图片编码为空');
+        return;
+      }
       final picName =
           "${Constants.appName}_${itemType}_${DateFormatUtils.only0_9.format(DateTime.now())}";
       if (isShare) {
@@ -334,8 +351,10 @@ class _SavePanelState extends State<SavePanel> {
         }
       }
     } catch (e) {
-      if (kDebugMode) debugPrint('on save/share reply: $e');
+      // release 下 kDebugMode 为 false,原先等于静默吞掉(#2919 无任何反馈的成因)
+      debugPrint('on save/share reply: $e');
       SmartDialog.dismiss();
+      SmartDialog.showToast('保存失败：$e');
     }
   }
 

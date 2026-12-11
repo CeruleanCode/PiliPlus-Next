@@ -46,6 +46,10 @@ class FeaturedFeedPage extends StatefulWidget {
 class _FeaturedFeedPageState extends State<FeaturedFeedPage> {
   final FeatureFeedController _controller = Get.put(FeatureFeedController());
   final PageController _pageController = PageController();
+  /// PageView 要在竖屏(Stack/AnimatedPositioned)与横屏(Row/Expanded)两种
+  /// 结构间搬家。没有 GlobalKey 时它会重建 State 并在同一帧里出现"两个
+  /// PageView 挂同一个 controller"的断言(旋转必崩),加 key 走 reparent。
+  final GlobalKey _pageViewKey = GlobalKey();
   late final MainController _mainController = Get.find<MainController>();
 
   /// 控制条是否显示。**必须初始为 true** —— 否则启动时它压根不会出现
@@ -214,6 +218,15 @@ class _FeaturedFeedPageState extends State<FeaturedFeedPage> {
 
   int get _lastIndex => _controller.feedList.length - 1;
 
+  /// 文字层/操作栏的底部留白:必须让开控制条(窄屏三行约 120,宽屏单行约 60)
+  double get _bottomInset => _isPortrait ? 132.0 : 64.0;
+
+  /// 竖屏判定:与主框架的底栏切换口径一致(窄宽或矮高 → 竖屏)
+  bool get _isPortrait {
+    final size = MediaQuery.sizeOf(context);
+    return size.width < 600 || size.height < 520;
+  }
+
   void _gotoPage(int index) {
     if (!_pageController.hasClients) return;
     if (index < 0 || index > _lastIndex) return;
@@ -298,6 +311,7 @@ class _FeaturedFeedPageState extends State<FeaturedFeedPage> {
 
       final pages = PageView.builder(
         scrollDirection: Axis.vertical,
+        key: _pageViewKey,
         controller: _pageController,
         itemCount: list.length + 1,
         onPageChanged: (index) {
@@ -340,7 +354,7 @@ class _FeaturedFeedPageState extends State<FeaturedFeedPage> {
           Obx(() => _probeOpen.value
               ? Positioned(
                   right: 76,
-                  bottom: 56,
+                  bottom: _bottomInset + 52,
                   width: 320,
                   child: _DanmakuSettingPanel(
                     onClose: () => _probeOpen.value = false,
@@ -380,10 +394,61 @@ class _FeaturedFeedPageState extends State<FeaturedFeedPage> {
         );
       }
 
-      // 评论区像抖音那样从右侧展开:展开时左侧舞台自动缩窄,播放器跟着变小
+      // 评论区:横版仍从右侧展开(左侧舞台自动缩窄);
+      // 竖屏改成从底部向上平移,视频缩到上方,两者互不遮挡
       final body = Obx(() {
         final bvid = _controller.replyBvid.value;
         final open = _controller.showReply.value && bvid.isNotEmpty;
+        final panel = open
+            ? FeatureReplyPanel(
+                key: ValueKey(bvid),
+                oid: IdUtils.bv2av(bvid),
+                heroTag: _controller.replyTagFor(bvid),
+                scrollController: _replyScrollCtrl,
+                onClose: () => _controller.showReply.value = false,
+              )
+            : const SizedBox.shrink();
+        if (_isPortrait) {
+          final panelH = (MediaQuery.sizeOf(context).height * 0.52)
+              .clamp(220.0, 460.0)
+              .toDouble();
+          return ClipRect(
+            child: Stack(
+              children: [
+                // 舞台跟着面板一起缩到上方,所以评论区是"占位"而不是"盖住"
+                AnimatedPositioned(
+                  duration: const Duration(milliseconds: 260),
+                  curve: Curves.easeOutCubic,
+                  left: 0,
+                  right: 0,
+                  top: 0,
+                  bottom: open ? panelH : 0,
+                  child: stageWrapped,
+                ),
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  height: panelH,
+                  child: AnimatedSlide(
+                    duration: const Duration(milliseconds: 260),
+                    curve: Curves.easeOutCubic,
+                    offset: open ? Offset.zero : const Offset(0, 1),
+                    child: IgnorePointer(
+                      ignoring: !open,
+                      child: ClipRRect(
+                        borderRadius: const BorderRadius.vertical(
+                          top: Radius.circular(16),
+                        ),
+                        child: panel,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          );
+        }
         return Row(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -392,21 +457,23 @@ class _FeaturedFeedPageState extends State<FeaturedFeedPage> {
               duration: const Duration(milliseconds: 240),
               curve: Curves.easeOutCubic,
               width: open ? 400 : 0,
-              child: open
-                  ? FeatureReplyPanel(
-                      key: ValueKey(bvid),
-                      oid: IdUtils.bv2av(bvid),
-                      heroTag: _controller.replyTagFor(bvid),
-                      scrollController: _replyScrollCtrl,
-                      onClose: () => _controller.showReply.value = false,
-                    )
-                  : const SizedBox.shrink(),
+              child: panel,
             ),
           ],
         );
       });
 
-      return body;
+      // MainLayout 里底栏是"盖"在 body 上的(body 铺满整窗),
+      // 这里按实测底栏高度把整块舞台抬起来,控制条/操作栏/文字层才不会沉到栏下。
+      return Obx(() {
+        // 必须先无条件读一次 .value:横屏时若因短路不求值,这个 Obx 一个
+        // 可观察对象都没读到,GetX 会抛 "improper use of a GetX"。
+        final navH = _mainController.bottomNavHeight.value;
+        return Padding(
+          padding: EdgeInsets.only(bottom: _isPortrait ? navH : 0.0),
+          child: body,
+        );
+      });
     });
   }
 
@@ -447,7 +514,11 @@ class _FeaturedFeedPageState extends State<FeaturedFeedPage> {
             }
             final cid = list[index].cid;
             final inited = _player.dataStatus.value != .loading;
-            if (cid == null || !inited || !_player.enableShowDanmaku.value) {
+            // 竖屏打开评论区时先不画弹幕(不动偏好,关掉评论自动恢复原样)
+            if (cid == null ||
+                !inited ||
+                !_player.enableShowDanmaku.value ||
+                (_isPortrait && _controller.showReply.value)) {
               return const SizedBox.shrink();
             }
             return IgnorePointer(
@@ -495,208 +566,221 @@ class _FeaturedFeedPageState extends State<FeaturedFeedPage> {
                   horizontal: 12,
                   vertical: 8,
                 ),
-                // 宽屏:弹幕输入框并进按钮行(与参考图一致);
-                // 窄屏(手机):放不下就另起一行放在上方。
-                // 两种都在这一个 Container 内 —— 也就是跟着控制条一起
-                // 滑进滑出,不会出现"控件收了输入框还飘着"的割裂感。
                 child: LayoutBuilder(
                   builder: (context, constraints) {
                     final wide = constraints.maxWidth >= 700;
                     final input = _buildDanmakuInput();
-                    final bar = Row(
-                      children: [
-                  IconButton(
-                    onPressed: _togglePlay,
-                    icon: Obx(
-                      () => Icon(
-                        _playing.value ? Icons.pause : Icons.play_arrow,
-                        color: Colors.white,
-                        size: 22,
-                      ),
-                    ),
-                  ),
-                  Obx(
-                    () => Text(
-                      DurationUtils.formatDuration(_player.progress),
-                      style: const TextStyle(color: Colors.white, fontSize: 12),
-                    ),
-                  ),
-                  Expanded(
-                    // 进度条:**只让它负责画**,手势由外面这层自己做。
-                    //
-                    // 为什么不让 ProgressBar 自己收手势:它是 LeafRenderObjectWidget,
-                    // 命中区域就是它自己的渲染框,而那个框只有 barHeight(3.5) ~
-                    // 圆点直径(10) 那么高 —— 必须**精确压在那条细线上**才抓得住。
-                    // 用户反馈"暂停时拖不动"就是这个原因(能拖到纯属 y 碰巧对上)。
-                    // 现在外面套一层 26px 高的手势区,点/拖都宽松得多。
-                    //
-                    // ⚠️ 单位:`PlPlayerController.duration/progress` 都是**秒**
-                    // (`updateDuration` 里就是 `value.inSeconds`),`ProgressBar` 的
-                    // progress/total 也是秒。这里必须用 `Duration(seconds:)` ——
-                    // 之前误用 `Duration(milliseconds:)`,点 11:32 的位置实际只 seek
-                    // 到 0.57 秒,表现成"拖了没反应"。
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 10),
-                      child: LayoutBuilder(
-                        builder: (context, constraints) {
-                          final barW = constraints.maxWidth;
-                          void seekToDx(double dx) {
-                            final dur = _player.duration.value;
-                            if (dur <= 0 || barW <= 0) return;
-                            final ratio = (dx / barW).clamp(0.0, 1.0);
-                            _player.seekTo(
-                              Duration(seconds: (dur * ratio).round()),
-                            );
-                          }
-
-                          return GestureDetector(
-                            behavior: HitTestBehavior.opaque,
-                            onTapDown: (d) {
-                              _pokeBar();
-                              seekToDx(d.localPosition.dx);
-                            },
-                            onHorizontalDragStart: (d) {
-                              _pokeBar();
-                              final dur = _player.duration.value;
-                              if (dur > 0 && barW > 0) {
-                                _dragSec.value =
-                                    (dur *
-                                            (d.localPosition.dx / barW)
-                                                .clamp(0.0, 1.0))
-                                        .round();
-                              }
-                            },
-                            onHorizontalDragUpdate: (d) {
-                              final dur = _player.duration.value;
-                              if (dur > 0 && barW > 0) {
-                                _dragSec.value =
-                                    (dur *
-                                            (d.localPosition.dx / barW)
-                                                .clamp(0.0, 1.0))
-                                        .round();
-                              }
-                            },
-                            onHorizontalDragEnd: (_) {
-                              final sec = _dragSec.value;
-                              if (sec > 0) {
-                                _player.seekTo(
-                                  Duration(seconds: sec),
-                                );
-                                // seekTo 是异步的(要等第一帧),等它把 position
-                                // 落下去再撤预览,否则进度条会"回弹"一下
-                                Future.delayed(
-                                  const Duration(milliseconds: 320),
-                                  () {
-                                    if (mounted) _dragSec.value = -1;
-                                  },
-                                );
-                              } else {
-                                _dragSec.value = -1;
-                              }
-                              _pokeBar();
-                            },
-                            onHorizontalDragCancel: () => _dragSec.value = -1,
-                            child: SizedBox(
-                              height: 26,
-                              child: Center(
-                                child: Obx(() {
-                                  final dur = _player.duration.value;
-                                  final maxSec = dur <= 0 ? 0 : dur;
-                                  final dragSec = _dragSec.value;
-                                  final shown = dragSec >= 0
-                                      ? dragSec
-                                      : _player.progress;
-                                  return ProgressBar(
-                                    progress: shown.clamp(0, maxSec),
-                                    buffered: _player.buffered.value.clamp(
-                                      0,
-                                      maxSec,
-                                    ),
-                                    total: dur,
-                                    progressBarColor: const Color(0xFFFB7299),
-                                    baseBarColor: const Color(0x33FFFFFF),
-                                    bufferedBarColor: const Color(0x66FB7299),
-                                    thumbColor: const Color(0xFFFB7299),
-                                    thumbGlowColor: const Color(0x50FB7299),
-                                    barHeight: 3.5,
-                                    thumbRadius: 5,
-                                  );
-                                }),
-                              ),
-                            ),
-                          );
-                        },
-                      ),
-                    ),
-                  ),
-                  Obx(
-                    () => Text(
-                      DurationUtils.formatDuration(_player.duration.value),
-                      style: const TextStyle(color: Colors.white, fontSize: 12),
-                    ),
-                  ),
-                  // 内联弹幕输入框:**就在控制条这一行里**,所以跟着整条
-                  // 的 AnimatedSlide 一起进出,不会单独飘着。
-                  if (wide) input,
-                  const SizedBox(width: 4),
-                  // 弹幕开关 + 弹幕设置(与全屏播放器一样挨着音量放)
-                  _danmakuButton(),
-                  const SizedBox(width: 2),
-                  _danmakuSettingButton(context),
-                  // 音量:图标(点击静音) + **可见滑条**。
-                  // 之前只有一个图标、只能滚轮调,而且滚轮会连视频一起切 ——
-                  // 这里给一条能拖的滑条,并把滚轮事件挡在控制条里。
-                  _volumeIcon(),
-                  MouseRegion(
-                    cursor: SystemMouseCursors.click,
-                    child: SizedBox(
-                      width: 96,
-                      child: Obx(() {
-                        final maxV = _player.maxVolume;
-                        final v = _player.volume.value.clamp(0.0, maxV);
-                        return SliderTheme(
-                          data: const SliderThemeData(
-                            trackHeight: 3,
-                            activeTrackColor: Color(0xFFFB7299),
-                            inactiveTrackColor: Color(0x33FFFFFF),
-                            thumbColor: Color(0xFFFB7299),
-                            overlayColor: Color(0x33FB7299),
-                            thumbShape: RoundSliderThumbShape(
-                              enabledThumbRadius: 5,
-                            ),
-                            overlayShape: RoundSliderOverlayShape(
-                              overlayRadius: 11,
-                            ),
-                          ),
-                          child: Slider(
-                            value: v,
-                            max: maxV <= 0 ? 1 : maxV,
-                            onChanged: (nv) {
-                              _player.setVolume(nv, showIndicator: false);
-                              _pokeBar();
-                            },
-                          ),
-                        );
-                      }),
-                    ),
-                  ),
-                      ],
-                    );
-                    if (wide) return bar;
-                    return Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 6),
-                          child: input,
+                    final playBtn = IconButton(
+                      onPressed: _togglePlay,
+                      icon: Obx(
+                        () => Icon(
+                          _playing.value ? Icons.pause : Icons.play_arrow,
+                          color: Colors.white,
+                          size: 22,
                         ),
-                        bar,
+                      ),
+                    );
+                    final curTime = Obx(
+                      () => Text(
+                        DurationUtils.formatDuration(_player.progress),
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 12,
+                        ),
+                      ),
+                    );
+                    final durTime = Obx(
+                      () => Text(
+                        DurationUtils.formatDuration(_player.duration.value),
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 12,
+                        ),
+                      ),
+                    );
+                    final progress = _buildProgressBar();
+                    final tail = <Widget>[
+                      _danmakuButton(),
+                      const SizedBox(width: 2),
+                      _danmakuSettingButton(context),
+                      // 音量:图标(点击静音) + 可见滑条(窄屏放不下,只留图标)
+                      _volumeIcon(),
+                      if (wide)
+                        MouseRegion(
+                          cursor: SystemMouseCursors.click,
+                          child: SizedBox(
+                            width: 96,
+                            child: Obx(() {
+                              final maxV = _player.maxVolume;
+                              final v = _player.volume.value.clamp(0.0, maxV);
+                              return SliderTheme(
+                                data: const SliderThemeData(
+                                  trackHeight: 3,
+                                  activeTrackColor: Color(0xFFFB7299),
+                                  inactiveTrackColor: Color(0x33FFFFFF),
+                                  thumbColor: Color(0xFFFB7299),
+                                  overlayColor: Color(0x33FB7299),
+                                  thumbShape: RoundSliderThumbShape(
+                                    enabledThumbRadius: 5,
+                                  ),
+                                  overlayShape: RoundSliderOverlayShape(
+                                    overlayRadius: 11,
+                                  ),
+                                ),
+                                // Slider 必须有 Material 祖先,否则整条控制条
+                                // 因 "No Material widget found" 渲染失败(整块变黑)
+                                child: Material(
+                                  type: MaterialType.transparency,
+                                  child: Slider(
+                                    value: v,
+                                    max: maxV <= 0 ? 1 : maxV,
+                                    onChanged: (nv) {
+                                      _player.setVolume(
+                                        nv,
+                                        showIndicator: false,
+                                      );
+                                      _pokeBar();
+                                    },
+                                  ),
+                                ),
+                              );
+                            }),
+                          ),
+                        ),
+                    ];
+
+                    if (!wide) {
+                      // 竖屏:进度条必须独占一行。
+                      // 挤在同一行时,音量滑条(96)+ 四个图标按钮 + 两个时间文本
+                      // 就把 Expanded 的宽度吃到 0,表现成"进度条看不见"。
+                      return Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 6),
+                            child: input,
+                          ),
+                          Row(
+                            children: [
+                              curTime,
+                              Expanded(child: progress),
+                              durTime,
+                            ],
+                          ),
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.end,
+                            children: [playBtn, ...tail],
+                          ),
+                        ],
+                      );
+                    }
+                    return Row(
+                      children: [
+                        playBtn,
+                        curTime,
+                        Expanded(child: progress),
+                        durTime,
+                        // 内联弹幕输入框就在这一行里,跟着整条一起进出
+                        input,
+                        const SizedBox(width: 4),
+                        ...tail,
                       ],
                     );
                   },
                 ),
+              ),
             ),
-          ),
+          );
+        },
+      ),
+    );
+  }
+
+  /// 进度条本体(不含外层 Expanded / Row):
+  /// **只让它负责画**,手势由外面这层自己做。
+  ///
+  /// 为什么不让 ProgressBar 自己收手势:它是 LeafRenderObjectWidget,
+  /// 命中区域就是它自己的渲染框,而那个框只有 barHeight(3.5) ~ 圆点直径(10)
+  /// 那么高 —— 必须**精确压在那条细线上**才抓得住。用户反馈"暂停时拖不动"
+  /// 就是这个原因(能拖到纯属 y 碰巧对上)。现在外面套一层 26px 高的手势区。
+  ///
+  /// ⚠️ 单位:`PlPlayerController.duration/progress` 都是**秒**
+  /// (`updateDuration` 里就是 `value.inSeconds`),`ProgressBar` 的
+  /// progress/total 也是秒。这里必须用 `Duration(seconds:)` —— 之前误用
+  /// `Duration(milliseconds:)`,点 11:32 的位置实际只 seek 到 0.57 秒,
+  /// 表现成"拖了没反应"。
+  Widget _buildProgressBar() {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 10),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final barW = constraints.maxWidth;
+          void seekToDx(double dx) {
+            final dur = _player.duration.value;
+            if (dur <= 0 || barW <= 0) return;
+            final ratio = (dx / barW).clamp(0.0, 1.0);
+            _player.seekTo(Duration(seconds: (dur * ratio).round()));
+          }
+
+          return GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTapDown: (d) {
+              _pokeBar();
+              seekToDx(d.localPosition.dx);
+            },
+            onHorizontalDragStart: (d) {
+              _pokeBar();
+              final dur = _player.duration.value;
+              if (dur > 0 && barW > 0) {
+                _dragSec.value =
+                    (dur * (d.localPosition.dx / barW).clamp(0.0, 1.0)).round();
+              }
+            },
+            onHorizontalDragUpdate: (d) {
+              final dur = _player.duration.value;
+              if (dur > 0 && barW > 0) {
+                _dragSec.value =
+                    (dur * (d.localPosition.dx / barW).clamp(0.0, 1.0)).round();
+              }
+            },
+            onHorizontalDragEnd: (_) {
+              final sec = _dragSec.value;
+              if (sec > 0) {
+                _player.seekTo(Duration(seconds: sec));
+                // seekTo 是异步的(要等第一帧),等它把 position 落下去再撤预览,
+                // 否则进度条会"回弹"一下
+                Future.delayed(const Duration(milliseconds: 320), () {
+                  if (mounted) _dragSec.value = -1;
+                });
+              } else {
+                _dragSec.value = -1;
+              }
+              _pokeBar();
+            },
+            onHorizontalDragCancel: () => _dragSec.value = -1,
+            child: SizedBox(
+              height: 26,
+              child: Center(
+                child: Obx(() {
+                  final dur = _player.duration.value;
+                  final maxSec = dur <= 0 ? 0 : dur;
+                  final dragSec = _dragSec.value;
+                  final shown = dragSec >= 0 ? dragSec : _player.progress;
+                  return ProgressBar(
+                    progress: shown.clamp(0, maxSec),
+                    buffered: _player.buffered.value.clamp(0, maxSec),
+                    total: dur,
+                    progressBarColor: const Color(0xFFFB7299),
+                    baseBarColor: const Color(0x66FFFFFF),
+                    bufferedBarColor: const Color(0x66FB7299),
+                    thumbColor: const Color(0xFFFB7299),
+                    thumbGlowColor: const Color(0x50FB7299),
+                    barHeight: 3.5,
+                    thumbRadius: 5,
+                  );
+                }),
+              ),
+            ),
           );
         },
       ),
@@ -827,7 +911,7 @@ class _FeaturedFeedPageState extends State<FeaturedFeedPage> {
           Positioned(
             left: 16,
             right: 88,
-            bottom: 56,
+            bottom: _bottomInset,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -888,7 +972,7 @@ class _FeaturedFeedPageState extends State<FeaturedFeedPage> {
           _controller.replyBvid.value == item.bvid;
       return Positioned(
         right: 12,
-        bottom: 56,
+        bottom: _bottomInset,
         child: Column(
           children: [
             _action(

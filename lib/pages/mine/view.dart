@@ -21,8 +21,6 @@ import 'package:PiliPlus/utils/extension/get_ext.dart';
 import 'package:PiliPlus/utils/extension/num_ext.dart';
 import 'package:PiliPlus/utils/extension/theme_ext.dart';
 import 'package:PiliPlus/utils/platform_utils.dart';
-import 'package:PiliPlus/utils/storage.dart';
-import 'package:PiliPlus/utils/utils.dart';
 import 'package:flutter_svg/svg.dart';
 import 'package:get/get.dart';
 import 'package:material_ui/material_ui.dart' hide ListTile;
@@ -151,12 +149,12 @@ class _MediaPageState extends CommonPageState<MinePage>
     if (!widget.showBackBtn) {
       return const SizedBox.shrink();
     }
-    return PlayerBar(
-      left: const Padding(
+    return const PlayerBar(
+      left: Padding(
         padding: EdgeInsets.only(left: 8),
         child: BackButton(),
       ),
-      right: const SizedBox.shrink(),
+      right: SizedBox.shrink(),
     );
   }
 
