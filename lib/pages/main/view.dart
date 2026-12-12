@@ -378,57 +378,66 @@ class _MainAppState extends PopScopeState<MainApp>
           ),
         ],
       ),
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final avail = constraints.maxWidth;
-          // 列数跟着窗口宽度走，留 0.5 的浮点余量，免得刚好挤掉一列
-          final columns = avail >= 520
-              ? 6
-              : avail >= 400
-              ? 5
-              : 4;
-          final tileWidth = avail / columns - 0.5;
-          return Wrap(
-        alignment: WrapAlignment.center,
-        runSpacing: 4,
-        children: entries
-            .map(
-              (e) => SizedBox(
-                width: tileWidth,
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(14),
-                  onTap: e.onTap,
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 8),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        IconTheme.merge(
-                          data: IconThemeData(
-                            size: 22,
-                            color: colorScheme.onSurfaceVariant,
-                          ),
-                          child: e.icon,
+      // 必须是 Material 而不是裸 Container:InkWell 的水波纹与 hover 高亮
+      // 都画在最近的 Material 上,挂在 Container 底下时既不报错也不显示,
+      // 表现为"鼠标移上去毫无反应"。
+      child: Material(
+        type: MaterialType.transparency,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final avail = constraints.maxWidth;
+            // 列数跟着窗口宽度走，留 0.5 的浮点余量，免得刚好挤掉一列
+            final columns = avail >= 520
+                ? 6
+                : avail >= 400
+                ? 5
+                : 4;
+            final tileWidth = avail / columns - 0.5;
+            return Wrap(
+              alignment: WrapAlignment.center,
+              runSpacing: 4,
+              children: entries
+                  .map(
+                    (e) => SizedBox(
+                      width: tileWidth,
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(14),
+                        onTap: e.onTap,
+                        hoverColor: colorScheme.onSurface.withValues(
+                          alpha: 0.08,
                         ),
-                        const SizedBox(height: 4),
-                        Text(
-                          e.label,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 11,
-                            color: colorScheme.onSurfaceVariant,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 8),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              IconTheme.merge(
+                                data: IconThemeData(
+                                  size: 22,
+                                  color: colorScheme.onSurfaceVariant,
+                                ),
+                                child: e.icon,
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                e.label,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  color: colorScheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ],
                           ),
                         ),
-                      ],
+                      ),
                     ),
-                  ),
-                ),
-              ),
-            )
-            .toList(),
-          );
-        },
+                  )
+                  .toList(),
+            );
+          },
+        ),
       ),
     );
   }
@@ -482,41 +491,45 @@ class _MainAppState extends PopScopeState<MainApp>
             ),
           ],
         ),
-        child: IntrinsicWidth(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: entries
-              .map(
-                (e) => InkWell(
-                  borderRadius: BorderRadius.circular(12),
-                  onTap: e.onTap,
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(10, 9, 16, 9),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        IconTheme.merge(
-                          data: IconThemeData(
-                            size: 20,
-                            color: colorScheme.onSurfaceVariant,
-                          ),
-                          child: e.icon,
+        child: Material(
+          type: MaterialType.transparency,
+          child: IntrinsicWidth(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: entries
+                  .map(
+                    (e) => InkWell(
+                      borderRadius: BorderRadius.circular(12),
+                      onTap: e.onTap,
+                      hoverColor: colorScheme.onSurface.withValues(alpha: 0.08),
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(10, 9, 16, 9),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            IconTheme.merge(
+                              data: IconThemeData(
+                                size: 20,
+                                color: colorScheme.onSurfaceVariant,
+                              ),
+                              child: e.icon,
+                            ),
+                            const SizedBox(width: 10),
+                            Text(
+                              e.label,
+                              style: TextStyle(
+                                fontSize: 13,
+                                color: colorScheme.onSurface,
+                              ),
+                            ),
+                          ],
                         ),
-                        const SizedBox(width: 10),
-                        Text(
-                          e.label,
-                          style: TextStyle(
-                            fontSize: 13,
-                            color: colorScheme.onSurface,
-                          ),
-                        ),
-                      ],
+                      ),
                     ),
-                  ),
-                ),
-              )
-              .toList(),
+                  )
+                  .toList(),
+            ),
           ),
         ),
       );

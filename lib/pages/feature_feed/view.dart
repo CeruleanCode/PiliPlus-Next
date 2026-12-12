@@ -24,9 +24,8 @@ import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
-String _fmt(num? v) => v == null || v < 10000
-    ? '${v ?? 0}'
-    : '${(v / 10000).toStringAsFixed(1)}万';
+String _fmt(num? v) =>
+    v == null || v < 10000 ? '${v ?? 0}' : '${(v / 10000).toStringAsFixed(1)}万';
 
 /// 精选:抖音式竖滑推荐视频流(嵌入主框架,显示侧边栏)。
 ///
@@ -46,6 +45,7 @@ class FeaturedFeedPage extends StatefulWidget {
 class _FeaturedFeedPageState extends State<FeaturedFeedPage> {
   final FeatureFeedController _controller = Get.put(FeatureFeedController());
   final PageController _pageController = PageController();
+
   /// PageView 要在竖屏(Stack/AnimatedPositioned)与横屏(Row/Expanded)两种
   /// 结构间搬家。没有 GlobalKey 时它会重建 State 并在同一帧里出现"两个
   /// PageView 挂同一个 controller"的断言(旋转必崩),加 key 走 reparent。
@@ -124,14 +124,16 @@ class _FeaturedFeedPageState extends State<FeaturedFeedPage> {
     _controller.loadMore(refresh: true).then((_) {
       if (_controller.feedList.isNotEmpty) {
         _playAt(0);
+        _controller.syncRelation(0);
       }
     });
     // 切到其它标签时暂停播放,回到精选时恢复
     _mainController.selectedIndex.listen((index) {
       final player = _controller.playerController.videoPlayerController;
       if (player == null) return;
-      final featuredIndex =
-          _mainController.navigationBars.indexOf(NavigationBarType.featured);
+      final featuredIndex = _mainController.navigationBars.indexOf(
+        NavigationBarType.featured,
+      );
       if (featuredIndex == -1) return;
       if (index == featuredIndex) {
         if (!player.state.playing) {
@@ -166,6 +168,22 @@ class _FeaturedFeedPageState extends State<FeaturedFeedPage> {
     await _controller.playAt(index);
     _attachPlayingStream();
     _scheduleBarHide();
+  }
+
+  /// 换页后要一起跟着换的东西:展开中的评论区、已赞/已投币状态。
+  void _onPageChanged(int index) {
+    final wasOpen = _controller.showReply.value;
+    final prevBvid = _controller.replyBvid.value;
+    _controller
+      ..followReply(index)
+      ..syncRelation(index);
+    // 换了视频就把评论列表滚回顶部,否则新视频的评论会停在旧视频的滚动位置
+    if (wasOpen && _controller.replyBvid.value != prevBvid) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !_replyScrollCtrl.hasClients) return;
+        _replyScrollCtrl.jumpTo(0);
+      });
+    }
   }
 
   void _togglePlay() {
@@ -320,6 +338,7 @@ class _FeaturedFeedPageState extends State<FeaturedFeedPage> {
             return;
           }
           _playAt(index);
+          _onPageChanged(index);
           if (index + 2 >= list.length) _controller.loadMore();
         },
         itemBuilder: (context, index) {
@@ -351,16 +370,18 @@ class _FeaturedFeedPageState extends State<FeaturedFeedPage> {
           // 弹幕设置面板直接画在 Stack 里(不走 navigator)。
           // 原来用 showModalBottomSheet,按钮能收到点击但面板始终不弹出 ——
           // 内联渲染绕开 navigator/Overlay 依赖,必定可见。
-          Obx(() => _probeOpen.value
-              ? Positioned(
-                  right: 76,
-                  bottom: _bottomInset + 52,
-                  width: 320,
-                  child: _DanmakuSettingPanel(
-                    onClose: () => _probeOpen.value = false,
-                  ),
-                )
-              : const SizedBox.shrink()),
+          Obx(
+            () => _probeOpen.value
+                ? Positioned(
+                    right: 76,
+                    bottom: _bottomInset + 52,
+                    width: 320,
+                    child: _DanmakuSettingPanel(
+                      onClose: () => _probeOpen.value = false,
+                    ),
+                  )
+                : const SizedBox.shrink(),
+          ),
           // 悬停热区:**只是画面底部一条**(控制条所在区域 + 上方一点),
           // 不是整屏。用户明确要求"范围别那么大" —— 光标扫过画面中央不该弹条。
           // opaque:false 保证它不吃点击,下面的播放手势照常收到。
@@ -821,7 +842,8 @@ class _FeaturedFeedPageState extends State<FeaturedFeedPage> {
           ? Icons.volume_off
           : (volume < maxVolume * 0.5 ? Icons.volume_down : Icons.volume_up);
       return IconButton(
-        tooltip: '音量 ${(maxVolume <= 0 ? 0 : (volume / maxVolume * 100)).round()}%',
+        tooltip:
+            '音量 ${(maxVolume <= 0 ? 0 : (volume / maxVolume * 100)).round()}%',
         onPressed: () {
           if (volume > 0) {
             _lastVolume = volume;
@@ -870,7 +892,6 @@ class _FeaturedFeedPageState extends State<FeaturedFeedPage> {
       icon: const Icon(Icons.tune, color: Colors.white, size: 20),
     );
   }
-
 
   /// 当前这条视频的文字层(**常驻,画在视频层之上**)。
   /// 之前把它放在 PageView 的每一页里,会被 BoxFit.contain 的视频连同黑边
@@ -921,7 +942,10 @@ class _FeaturedFeedPageState extends State<FeaturedFeedPage> {
                     color: Colors.white,
                     fontSize: 15,
                     height: 1.4,
-                    shadows: [Shadow(blurRadius: 4, color: Colors.black), Shadow(blurRadius: 10, color: Colors.black54)],
+                    shadows: [
+                      Shadow(blurRadius: 4, color: Colors.black),
+                      Shadow(blurRadius: 10, color: Colors.black54),
+                    ],
                   ),
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
@@ -934,7 +958,10 @@ class _FeaturedFeedPageState extends State<FeaturedFeedPage> {
                       color: Colors.white,
                       fontSize: 12,
                       height: 1.4,
-                      shadows: [Shadow(blurRadius: 4, color: Colors.black), Shadow(blurRadius: 10, color: Colors.black54)],
+                      shadows: [
+                        Shadow(blurRadius: 4, color: Colors.black),
+                        Shadow(blurRadius: 10, color: Colors.black54),
+                      ],
                     ),
                     maxLines: 3,
                     overflow: TextOverflow.ellipsis,
@@ -946,7 +973,10 @@ class _FeaturedFeedPageState extends State<FeaturedFeedPage> {
                   style: const TextStyle(
                     color: Colors.white,
                     fontSize: 12,
-                    shadows: [Shadow(blurRadius: 4, color: Colors.black), Shadow(blurRadius: 10, color: Colors.black54)],
+                    shadows: [
+                      Shadow(blurRadius: 4, color: Colors.black),
+                      Shadow(blurRadius: 10, color: Colors.black54),
+                    ],
                   ),
                 ),
               ],
@@ -967,7 +997,8 @@ class _FeaturedFeedPageState extends State<FeaturedFeedPage> {
       final detail = _controller.details[index];
       final liked = _controller.liked[index] ?? false;
       final coined = _controller.coined[index] ?? false;
-      final replyOpen = _controller.showReply.value &&
+      final replyOpen =
+          _controller.showReply.value &&
           item.bvid != null &&
           _controller.replyBvid.value == item.bvid;
       return Positioned(
@@ -980,6 +1011,8 @@ class _FeaturedFeedPageState extends State<FeaturedFeedPage> {
               iconColor: liked ? const Color(0xFFFB7299) : Colors.white,
               label: _fmt(detail?.stat?.like ?? item.stat.like),
               onTap: () => _controller.toggleLike(index),
+              // 长按点赞 = 一键三连(B 站客户端同款手势)
+              onLongPress: () => _controller.triple(index),
             ),
             const SizedBox(height: 18),
             _action(
@@ -1051,26 +1084,72 @@ class _FeaturedFeedPageState extends State<FeaturedFeedPage> {
     );
   }
 
+  /// 单个操作按钮:**B 站播放器同款**——半透明圆底 + 图标 + 数字。
+  ///
+  /// 圆底不是装饰:视频本身经常是纯白画面,没有底板的白色图标和数字会
+  /// 完全融进背景里(用户报的"白底看不见")。
   Widget _action({
     required IconData icon,
     required String label,
     required VoidCallback onTap,
     Color iconColor = Colors.white,
+    VoidCallback? onLongPress,
   }) {
-    return Column(
-      children: [
-        IconButton(
-          onPressed: onTap,
-          icon: Icon(icon, color: iconColor, size: 28),
-        ),
-        Text(
-          label,
-          style: const TextStyle(color: Colors.white, fontSize: 12),
-        ),
-      ],
+    return SizedBox(
+      width: 56,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Material(
+            type: MaterialType.transparency,
+            child: InkResponse(
+              radius: 26,
+              containedInkWell: true,
+              customBorder: const CircleBorder(),
+              onTap: onTap,
+              onLongPress: onLongPress,
+              overlayColor: WidgetStateProperty.resolveWith((states) {
+                if (states.contains(WidgetState.pressed)) {
+                  return Colors.white.withValues(alpha: 0.28);
+                }
+                if (states.contains(WidgetState.hovered)) {
+                  return Colors.white.withValues(alpha: 0.18);
+                }
+                return null;
+              }),
+              child: Container(
+                width: 44,
+                height: 44,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: Colors.black.withValues(alpha: 0.38),
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: 0.24),
+                  ),
+                ),
+                child: Icon(icon, color: iconColor, size: 24),
+              ),
+            ),
+          ),
+          const SizedBox(height: 3),
+          Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 11,
+              fontWeight: FontWeight.w500,
+              shadows: [Shadow(blurRadius: 4, color: Colors.black54)],
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
+
 /// 弹幕设置面板:改完即时生效(updateOption)并写回偏好。
 /// 与视频页共用同一套 DanmakuOptions / danmakuOpacity,所以两边同步。
 class _DanmakuSettingPanel extends StatelessWidget {
@@ -1116,7 +1195,11 @@ class _DanmakuSettingPanel extends StatelessWidget {
                   constraints: const BoxConstraints(),
                   tooltip: '收起',
                   onPressed: onClose,
-                  icon: const Icon(Icons.close, color: Colors.white70, size: 18),
+                  icon: const Icon(
+                    Icons.close,
+                    color: Colors.white70,
+                    size: 18,
+                  ),
                 ),
               ],
             ),
@@ -1135,7 +1218,8 @@ class _DanmakuSettingPanel extends StatelessWidget {
             ),
             Obx(
               () => _slider(
-                label: '不透明度 '
+                label:
+                    '不透明度 '
                     '${(_player.danmakuOpacity.value * 100).toStringAsFixed(0)}%',
                 value: _player.danmakuOpacity.value.clamp(0.0, 1.0),
                 min: 0,
@@ -1147,7 +1231,8 @@ class _DanmakuSettingPanel extends StatelessWidget {
               ),
             ),
             _slider(
-              label: '字体大小 '
+              label:
+                  '字体大小 '
                   '${(DanmakuOptions.danmakuFontScale * 100).toStringAsFixed(0)}%',
               value: DanmakuOptions.danmakuFontScale.clamp(0.5, 2.0),
               min: 0.5,
@@ -1159,7 +1244,8 @@ class _DanmakuSettingPanel extends StatelessWidget {
               },
             ),
             _slider(
-              label: '显示区域 '
+              label:
+                  '显示区域 '
                   '${(DanmakuOptions.danmakuShowArea * 100).toStringAsFixed(0)}%',
               value: DanmakuOptions.danmakuShowArea.clamp(0.1, 1.0),
               min: 0.1,
@@ -1187,7 +1273,10 @@ class _DanmakuSettingPanel extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(label, style: const TextStyle(color: Colors.white70, fontSize: 12)),
+        Text(
+          label,
+          style: const TextStyle(color: Colors.white70, fontSize: 12),
+        ),
         SliderTheme(
           data: const SliderThemeData(
             trackHeight: 2,

@@ -332,16 +332,24 @@ class FeatureFeedController extends GetxController {
     return bvid == null ? '' : 'https://www.bilibili.com/video/$bvid';
   }
 
+  /// 已收藏的下标(三连里的"收藏"没有稳定的查询字段,只记录本地事实)
+  final RxMap<int, bool> faved = <int, bool>{}.obs;
+
+  /// 已经查过关系状态的下标(来回翻页时不重复请求)
+  final Set<int> _relationSynced = {};
+
   /// 首次进入某条视频时拉一次关系状态(是否已赞/已投币)
   Future<void> syncRelation(int index) async {
     if (index < 0 || index >= feedList.length) return;
     final bvid = feedList[index].bvid;
     if (bvid == null || !isLogin) return;
+    if (!_relationSynced.add(index)) return;
     try {
       final res = await VideoHttp.videoRelation(bvid: bvid);
       if (res case Success(:final response)) {
         liked[index] = response.like ?? false;
         coined[index] = (response.coin ?? 0) > 0;
+        if (response.favorite != null) faved[index] = response.favorite!;
       }
     } catch (_) {
       // 关系状态拿不到不影响播放
@@ -398,6 +406,75 @@ class FeatureFeedController extends GetxController {
     } else {
       res.toast();
     }
+  }
+
+  /// 长按点赞 → 一键三连(点赞 + 投币 + 收藏)
+  ///
+  /// 接口与视频详情页一致(`/x/web-interface/archive/like/triple`),
+  /// 返回体逐个说明本次真正生效的动作,所以按 response 回填而不是
+  /// 乐观地把三个状态都置 true —— 已投过币/硬币不足时 coin 会是 false。
+  Future<void> triple(int index) async {
+    if (index < 0 || index >= feedList.length) return;
+    final bvid = feedList[index].bvid;
+    if (bvid == null) return;
+    if (!isLogin) {
+      SmartDialog.showToast('请先登录');
+      return;
+    }
+    if ((liked[index] ?? false) &&
+        (coined[index] ?? false) &&
+        (faved[index] ?? false)) {
+      SmartDialog.showToast('已三连');
+      return;
+    }
+    final res = await VideoHttp.ugcTriple(bvid: bvid);
+    if (res case Success(:final response)) {
+      final detail = details[index];
+      final stat = detail?.stat;
+      var changed = false;
+      if (response.like == true && !(liked[index] ?? false)) {
+        liked[index] = true;
+        if (stat != null) stat.like++;
+        changed = true;
+      }
+      if (response.coin == true && !(coined[index] ?? false)) {
+        coined[index] = true;
+        if (stat != null) stat.coin += 2;
+        GlobalData().afterCoin(2);
+        changed = true;
+      }
+      if (response.fav == true && !(faved[index] ?? false)) {
+        faved[index] = true;
+        if (stat != null) stat.favorite++;
+        changed = true;
+      }
+      if (detail != null) details[index] = detail;
+      if (!changed) {
+        SmartDialog.showToast('已三连');
+      } else if (response.coin == true) {
+        SmartDialog.showToast('三连成功');
+      } else {
+        SmartDialog.showToast('投币失败');
+      }
+    } else {
+      res.toast();
+    }
+  }
+
+  /// 切到第 index 条视频时,把展开中的评论区一起搬过去
+  ///
+  /// 旧实现切页只换播放器,replyBvid 还是上一条 —— 面板照旧显示旧视频的
+  /// 评论,用户看到的就是"评论区没跟着切"。
+  void followReply(int index) {
+    if (!showReply.value) return;
+    if (index < 0 || index >= feedList.length) return;
+    final bvid = feedList[index].bvid;
+    if (bvid == null) {
+      // 新视频没有 bvid(广告/番剧卡片之类),没有评论可看,直接收起
+      showReply.value = false;
+      return;
+    }
+    if (replyBvid.value != bvid) replyBvid.value = bvid;
   }
 
   /// 展开/收起右侧评论区
