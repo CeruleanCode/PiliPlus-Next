@@ -549,7 +549,6 @@ class _FeaturedFeedPageState extends State<FeaturedFeedPage> {
                 playerController: _player,
                 isFullScreen: false,
                 isFileSource: false,
-                size: MediaQuery.sizeOf(context),
               ),
             );
           }),

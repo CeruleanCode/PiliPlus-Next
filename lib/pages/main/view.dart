@@ -558,8 +558,10 @@ class _MainAppState extends PopScopeState<MainApp>
           } else {
             Get.to(
               Material(
-                child: ViewSafeArea(
+                child: ViewSafeArea.only(
                   top: true,
+                  left: true,
+                  right: true,
                   child: switch (type) {
                     .home => const HomePage(),
                     .dynamics => const DynamicsPage(),

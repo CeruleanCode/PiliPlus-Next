@@ -900,8 +900,6 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
         mainAxisSize: .min,
         children: userSpecifyItemRight.map(progressWidget).toList(),
       ),
-      // 输入框统一走下方那行(见 return),这里不塞 title 槽位
-      title: null,
     );
 
     if (danmakuInput == null) {

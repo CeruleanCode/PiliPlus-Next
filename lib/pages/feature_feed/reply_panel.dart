@@ -310,7 +310,7 @@ class _FeatureReplyPanelState extends State<FeatureReplyPanel>
       Get.to(
         SimpleScaffold(
           appBar: AppBar(title: const Text('评论详情')),
-          body: ViewSafeArea(
+          body: ViewSafeArea.horizontal(
             child: VideoReplyReplyPanel(
               enableSlide: false,
               id: id,
