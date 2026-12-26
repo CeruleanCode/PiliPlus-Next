@@ -17,6 +17,8 @@ class GlobalData {
 
   bool showMedal = Pref.showMedal;
 
+  bool horizontalScreen = Pref.horizontalScreen;
+
   // 稍后再看本地状态缓存(aid -> 是否已加入)。
   // 服务端没有"单个视频是否在稍后再看"的查询接口(#3139),
   // 因此记录本端每次增删成功的结果, 再次进入视频页时用它纠正按钮态。

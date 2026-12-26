@@ -36,6 +36,7 @@ class MainController extends GetxController
   RxBool? showBottomBar;
   late final bool hideBottomBar;
   late final barHideType = Pref.barHideType;
+  bool isPortrait = true;
   bool useBottomNav = false;
   /// 竖屏底栏实测高度(由 MainView 的 post-frame 回填),
   /// 供页面把底部控件抬到底栏之上,避免被底栏盖住。
@@ -286,7 +287,7 @@ class MainController extends GetxController
     } else {
       Get.to(
         const Material(
-          child: ViewSafeArea(
+          child: ViewSafeArea.horizontal(
             top: true,
             child: MinePage(showBackBtn: true),
           ),
