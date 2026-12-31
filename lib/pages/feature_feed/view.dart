@@ -236,8 +236,14 @@ class _FeaturedFeedPageState extends State<FeaturedFeedPage> {
 
   int get _lastIndex => _controller.feedList.length - 1;
 
-  /// 文字层/操作栏的底部留白:必须让开控制条(窄屏三行约 120,宽屏单行约 60)
-  double get _bottomInset => _isPortrait ? 132.0 : 64.0;
+  /// 控制条是否单行(与 _buildControlBar 的 LayoutBuilder 共用同一阈值)。
+  /// 必须按舞台**实际宽度**判定,不能用 MediaQuery:评论区展开后舞台会缩窄。
+  static const double _wideBarBreakpoint = 740.0;
+  static const double _wideBarInset = 76.0;
+  static const double _narrowBarInset = 112.0;
+
+  double _barInsetFor(double stageWidth) =>
+      stageWidth >= _wideBarBreakpoint ? _wideBarInset : _narrowBarInset;
 
   /// 竖屏判定:与主框架的底栏切换口径一致(窄宽或矮高 → 竖屏)
   bool get _isPortrait {
@@ -359,46 +365,55 @@ class _FeaturedFeedPageState extends State<FeaturedFeedPage> {
       // 这些 overlay 必须**排在视频层之后**才会画在纹理之上,
       // 否则会被视频盖住(用户反馈"UP名称与简介被视频遮挡"、
       // "点赞/评论按钮被视频挡住")。
-      final stage = Stack(
-        fit: StackFit.expand,
-        children: [
-          ColoredBox(color: Colors.black, child: pages),
-          _buildVideoLayer(),
-          _buildTextOverlay(),
-          _buildActionRail(),
-          _buildControlBar(),
-          // 弹幕设置面板直接画在 Stack 里(不走 navigator)。
-          // 原来用 showModalBottomSheet,按钮能收到点击但面板始终不弹出 ——
-          // 内联渲染绕开 navigator/Overlay 依赖,必定可见。
-          Obx(
-            () => _probeOpen.value
-                ? Positioned(
-                    right: 76,
-                    bottom: _bottomInset + 52,
-                    width: 320,
-                    child: _DanmakuSettingPanel(
-                      onClose: () => _probeOpen.value = false,
-                    ),
-                  )
-                : const SizedBox.shrink(),
-          ),
-          // 悬停热区:**只是画面底部一条**(控制条所在区域 + 上方一点),
-          // 不是整屏。用户明确要求"范围别那么大" —— 光标扫过画面中央不该弹条。
-          // opaque:false 保证它不吃点击,下面的播放手势照常收到。
-          Positioned(
-            left: 0,
-            right: 0,
-            bottom: 0,
-            height: 96,
-            child: MouseRegion(
-              opaque: false,
-              onEnter: (_) => _onEnterBarZone(),
-              onExit: (_) => _onExitBarZone(),
-              onHover: (_) => _onEnterBarZone(),
-              child: const SizedBox.expand(),
-            ),
-          ),
-        ],
+      final stage = LayoutBuilder(
+        builder: (context, stageConstraints) {
+          // 文字层/操作栏的底部留白按舞台实际宽度走,和下面的控制条同步切换
+          final inset = _barInsetFor(stageConstraints.maxWidth);
+          final panelW = (stageConstraints.maxWidth - 24)
+              .clamp(220.0, 320.0)
+              .toDouble();
+          return Stack(
+            fit: StackFit.expand,
+            children: [
+              ColoredBox(color: Colors.black, child: pages),
+              _buildVideoLayer(),
+              _buildTextOverlay(inset),
+              _buildActionRail(inset),
+              _buildControlBar(),
+              // 弹幕设置面板直接画在 Stack 里(不走 navigator)。
+              // 原来用 showModalBottomSheet,按钮能收到点击但面板始终不弹出 ——
+              // 内联渲染绕开 navigator/Overlay 依赖,必定可见。
+              Obx(
+                () => _probeOpen.value
+                    ? Positioned(
+                        right: 12,
+                        bottom: inset + 52,
+                        width: panelW,
+                        child: _DanmakuSettingPanel(
+                          onClose: () => _probeOpen.value = false,
+                        ),
+                      )
+                    : const SizedBox.shrink(),
+              ),
+              // 悬停热区:**只是画面底部一条**(控制条所在区域 + 上方一点),
+              // 不是整屏。用户明确要求"范围别那么大" —— 光标扫过画面中央不该弹条。
+              // opaque:false 保证它不吃点击,下面的播放手势照常收到。
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                height: inset + 24,
+                child: MouseRegion(
+                  opaque: false,
+                  onEnter: (_) => _onEnterBarZone(),
+                  onExit: (_) => _onExitBarZone(),
+                  onHover: (_) => _onEnterBarZone(),
+                  child: const SizedBox.expand(),
+                ),
+              ),
+            ],
+          );
+        },
       );
 
       // 键盘与滚轮:**只作用在舞台上** —— 评论区在 Row 的另一侧,
@@ -559,6 +574,8 @@ class _FeaturedFeedPageState extends State<FeaturedFeedPage> {
   }
 
   /// 底部控制条:光标在画面上时出现;播放中且光标离开、没在拖时滑出隐藏
+  /// 底部播放栏:B 站播放器同款布局——顶部一条细进度线,下面一排图标按钮;
+  /// 宽屏把弹幕输入框收在同一行,窄屏单独一行,随舞台实际宽度自动切换。
   Widget _buildControlBar() {
     return Positioned(
       left: 0,
@@ -581,133 +598,100 @@ class _FeaturedFeedPageState extends State<FeaturedFeedPage> {
                 _pointerOnBar = false;
                 _onExitBarZone();
               },
-              child: Container(
-                color: Colors.black.withValues(alpha: 0.55),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 8,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [
+                      Colors.transparent,
+                      Colors.black.withValues(alpha: 0.28),
+                      Colors.black.withValues(alpha: 0.82),
+                    ],
+                    stops: const [0.0, 0.38, 1.0],
+                  ),
                 ),
-                child: LayoutBuilder(
-                  builder: (context, constraints) {
-                    final wide = constraints.maxWidth >= 700;
-                    final input = _buildDanmakuInput();
-                    final playBtn = IconButton(
-                      onPressed: _togglePlay,
-                      icon: Obx(
-                        () => Icon(
-                          _playing.value ? Icons.pause : Icons.play_arrow,
-                          color: Colors.white,
-                          size: 22,
-                        ),
-                      ),
-                    );
-                    final curTime = Obx(
-                      () => Text(
-                        DurationUtils.formatDuration(_player.progress),
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 12,
-                        ),
-                      ),
-                    );
-                    final durTime = Obx(
-                      () => Text(
-                        DurationUtils.formatDuration(_player.duration.value),
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 12,
-                        ),
-                      ),
-                    );
-                    final progress = _buildProgressBar();
-                    final tail = <Widget>[
-                      _danmakuButton(),
-                      const SizedBox(width: 2),
-                      _danmakuSettingButton(context),
-                      // 音量:图标(点击静音) + 可见滑条(窄屏放不下,只留图标)
-                      _volumeIcon(),
-                      if (wide)
-                        MouseRegion(
-                          cursor: SystemMouseCursors.click,
-                          child: SizedBox(
-                            width: 96,
-                            child: Obx(() {
-                              final maxV = _player.maxVolume;
-                              final v = _player.volume.value.clamp(0.0, maxV);
-                              return SliderTheme(
-                                data: const SliderThemeData(
-                                  trackHeight: 3,
-                                  activeTrackColor: Color(0xFFFB7299),
-                                  inactiveTrackColor: Color(0x33FFFFFF),
-                                  thumbColor: Color(0xFFFB7299),
-                                  overlayColor: Color(0x33FB7299),
-                                  thumbShape: RoundSliderThumbShape(
-                                    enabledThumbRadius: 5,
-                                  ),
-                                  overlayShape: RoundSliderOverlayShape(
-                                    overlayRadius: 11,
-                                  ),
-                                ),
-                                // Slider 必须有 Material 祖先,否则整条控制条
-                                // 因 "No Material widget found" 渲染失败(整块变黑)
-                                child: Material(
-                                  type: MaterialType.transparency,
-                                  child: Slider(
-                                    value: v,
-                                    max: maxV <= 0 ? 1 : maxV,
-                                    onChanged: (nv) {
-                                      _player.setVolume(
-                                        nv,
-                                        showIndicator: false,
-                                      );
-                                      _pokeBar();
-                                    },
-                                  ),
-                                ),
-                              );
-                            }),
-                          ),
-                        ),
-                    ];
+                // Material 祖先:按钮水波纹与 Slider 都需要
+                child: Material(
+                  type: MaterialType.transparency,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(6, 10, 6, 4),
+                    child: LayoutBuilder(
+                      builder: (context, constraints) {
+                        final wide = constraints.maxWidth >= _wideBarBreakpoint;
+                        final btnW = wide ? 38.0 : 34.0;
+                        final progress = _buildProgressBar();
 
-                    if (!wide) {
-                      // 竖屏:进度条必须独占一行。
-                      // 挤在同一行时,音量滑条(96)+ 四个图标按钮 + 两个时间文本
-                      // 就把 Expanded 的宽度吃到 0,表现成"进度条看不见"。
-                      return Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Padding(
-                            padding: const EdgeInsets.only(bottom: 6),
-                            child: input,
-                          ),
-                          Row(
+                        if (!wide) {
+                          final inputW = (constraints.maxWidth - 8)
+                              .clamp(120.0, 420.0)
+                              .toDouble();
+                          return Column(
+                            mainAxisSize: MainAxisSize.min,
                             children: [
-                              curTime,
-                              Expanded(child: progress),
-                              durTime,
+                              progress,
+                              const SizedBox(height: 2),
+                              _buildDanmakuInput(width: inputW),
+                              const SizedBox(height: 4),
+                              SizedBox(
+                                height: 32,
+                                child: Row(
+                                  children: [
+                                    _playButton(width: btnW),
+                                    Expanded(
+                                      child: Padding(
+                                        padding: const EdgeInsets.only(left: 2),
+                                        child: Align(
+                                          alignment: Alignment.centerLeft,
+                                          child: FittedBox(
+                                            fit: BoxFit.scaleDown,
+                                            child: _buildTimeText(fontSize: 12),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                    _skipButton(next: true, width: btnW),
+                                    _danmakuButton(width: btnW),
+                                    _danmakuSettingButton(width: btnW),
+                                    _speedButton(width: 46),
+                                    _volumeIcon(width: btnW),
+                                  ],
+                                ),
+                              ),
                             ],
-                          ),
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.end,
-                            children: [playBtn, ...tail],
-                          ),
-                        ],
-                      );
-                    }
-                    return Row(
-                      children: [
-                        playBtn,
-                        curTime,
-                        Expanded(child: progress),
-                        durTime,
-                        // 内联弹幕输入框就在这一行里,跟着整条一起进出
-                        input,
-                        const SizedBox(width: 4),
-                        ...tail,
-                      ],
-                    );
-                  },
+                          );
+                        }
+
+                        return Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            progress,
+                            SizedBox(
+                              height: 32,
+                              child: Row(
+                                children: [
+                                  _playButton(),
+                                  const SizedBox(width: 2),
+                                  _buildTimeText(),
+                                  _skipButton(next: false),
+                                  _skipButton(next: true),
+                                  const Spacer(),
+                                  // 宽屏:弹幕输入框在同一行,跟着整条一起进出
+                                  _buildDanmakuInput(width: 220),
+                                  const SizedBox(width: 4),
+                                  _danmakuButton(),
+                                  _danmakuSettingButton(),
+                                  _speedButton(),
+                                  _volumeIcon(),
+                                  _volumeSlider(),
+                                ],
+                              ),
+                            ),
+                          ],
+                        );
+                      },
+                    ),
+                  ),
                 ),
               ),
             ),
@@ -810,7 +794,7 @@ class _FeaturedFeedPageState extends State<FeaturedFeedPage> {
 
   /// 控制条里的内联弹幕输入框(随控制条一起进出)。
   /// 按当前 video 的 bvid+cid 建 key,切视频时输入框状态会自动重置。
-  Widget _buildDanmakuInput() {
+  Widget _buildDanmakuInput({double width = 220}) {
     final index = _current;
     final list = _controller.feedList;
     if (index < 0 || index >= list.length) {
@@ -819,54 +803,235 @@ class _FeaturedFeedPageState extends State<FeaturedFeedPage> {
     final item = list[index];
     final cid = item.cid;
     final bvid = item.bvid;
-    return Padding(
-      padding: const EdgeInsets.only(left: 10),
+    return SizedBox(
+      width: width,
+      child: DanmakuInputBar(
+        key: ValueKey('dmInput_${bvid}_$cid'),
+        plPlayerController: _player,
+        cid: cid,
+        bvid: bvid,
+      ),
+    );
+  }
+
+  /// 播放栏图标按钮:B 站同款小圆按钮(悬停/按下有半透明圆底反馈)
+  Widget _barButton({
+    required String tooltip,
+    required Widget icon,
+    required VoidCallback onTap,
+    double width = 38,
+  }) {
+    return Tooltip(
+      message: tooltip,
       child: SizedBox(
-        width: 240,
-        child: DanmakuInputBar(
-          key: ValueKey('dmInput_${bvid}_$cid'),
-          plPlayerController: _player,
-          cid: cid,
-          bvid: bvid,
+        width: width,
+        height: 32,
+        child: Material(
+          type: MaterialType.transparency,
+          child: InkResponse(
+            radius: 18,
+            containedInkWell: true,
+            customBorder: const CircleBorder(),
+            onTap: onTap,
+            overlayColor: WidgetStateProperty.resolveWith((states) {
+              if (states.contains(WidgetState.pressed)) {
+                return Colors.white.withValues(alpha: 0.26);
+              }
+              if (states.contains(WidgetState.hovered) ||
+                  states.contains(WidgetState.focused)) {
+                return Colors.white.withValues(alpha: 0.14);
+              }
+              return null;
+            }),
+            child: Center(child: icon),
+          ),
         ),
       ),
     );
   }
 
-  /// 音量图标:点击静音 / 恢复
-  Widget _volumeIcon() {
+  /// 播放/暂停
+  Widget _playButton({double width = 38}) {
+    return Obx(() {
+      final playing = _playing.value;
+      return _barButton(
+        tooltip: playing ? '暂停' : '播放',
+        width: width,
+        onTap: _togglePlay,
+        icon: Icon(
+          playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
+          color: Colors.white,
+          size: 28,
+        ),
+      );
+    });
+  }
+
+  /// 上/下一个视频(切换精选流)
+  Widget _skipButton({required bool next, double width = 38}) {
+    return _barButton(
+      tooltip: next ? '下一个视频' : '上一个视频',
+      width: width,
+      onTap: () {
+        final target = _current + (next ? 1 : -1);
+        if (target < 0) {
+          SmartDialog.showToast('已经是第一个视频了');
+          return;
+        }
+        if (target > _lastIndex) {
+          SmartDialog.showToast('已经是最后一个视频了');
+          return;
+        }
+        _gotoPage(target);
+        _pokeBar();
+      },
+      icon: Icon(
+        next ? Icons.skip_next_rounded : Icons.skip_previous_rounded,
+        color: Colors.white,
+        size: 24,
+      ),
+    );
+  }
+
+  /// 时间:当前 / 总时长(拖动时显示预览位置)
+  Widget _buildTimeText({double fontSize = 12}) {
+    return Obx(() {
+      final dragSec = _dragSec.value;
+      final cur = dragSec >= 0 ? dragSec : _player.progress;
+      return Text(
+        '${DurationUtils.formatDuration(cur)} / '
+        '${DurationUtils.formatDuration(_player.duration.value)}',
+        maxLines: 1,
+        style: TextStyle(
+          color: Colors.white.withValues(alpha: 0.92),
+          fontSize: fontSize,
+          height: 1.0,
+        ),
+      );
+    });
+  }
+
+  /// 倍速:与视频页一致的文本菜单
+  Widget _speedButton({double width = 52}) {
+    return Obx(() {
+      final speed = _player.playbackSpeed;
+      return PopupMenuButton<double>(
+        tooltip: '倍速',
+        requestFocus: false,
+        initialValue: speed,
+        padding: EdgeInsets.zero,
+        color: Colors.black.withValues(alpha: 0.85),
+        itemBuilder: (context) => _player.speedList
+            .map(
+              (e) => PopupMenuItem<double>(
+                height: 35,
+                padding: const EdgeInsets.only(left: 30),
+                value: e,
+                onTap: () {
+                  _player.setPlaybackSpeed(e);
+                  _pokeBar();
+                },
+                child: Text(
+                  '${e}X',
+                  style: const TextStyle(color: Colors.white, fontSize: 13),
+                ),
+              ),
+            )
+            .toList(),
+        child: SizedBox(
+          width: width,
+          height: 32,
+          child: Center(
+            child: Text(
+              '${speed}X',
+              style: const TextStyle(color: Colors.white, fontSize: 13),
+            ),
+          ),
+        ),
+      );
+    });
+  }
+
+  /// 音量滑条(仅宽屏显示;窄屏点图标静音或滚轮调音量)
+  Widget _volumeSlider() {
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: SizedBox(
+        width: 78,
+        height: 30,
+        child: Obx(() {
+          final maxV = _player.maxVolume;
+          final v = _player.volume.value.clamp(0.0, maxV);
+          return SliderTheme(
+            data: const SliderThemeData(
+              trackHeight: 2.5,
+              activeTrackColor: Color(0xFFFB7299),
+              inactiveTrackColor: Color(0x33FFFFFF),
+              thumbColor: Color(0xFFFB7299),
+              overlayColor: Color(0x33FB7299),
+              thumbShape: RoundSliderThumbShape(enabledThumbRadius: 4.5),
+              overlayShape: RoundSliderOverlayShape(overlayRadius: 10),
+            ),
+            child: Slider(
+              value: v,
+              max: maxV <= 0 ? 1 : maxV,
+              onChanged: (nv) {
+                _player.setVolume(nv, showIndicator: false);
+                _pokeBar();
+              },
+            ),
+          );
+        }),
+      ),
+    );
+  }
+
+  /// 音量图标:点击静音 / 恢复,滚轮微调(与视频页音量按钮一致)
+  Widget _volumeIcon({double width = 38}) {
     return Obx(() {
       final volume = _player.volume.value;
       final maxVolume = _player.maxVolume;
       final icon = volume <= 0.001
           ? Icons.volume_off
           : (volume < maxVolume * 0.5 ? Icons.volume_down : Icons.volume_up);
-      return IconButton(
-        tooltip:
-            '音量 ${(maxVolume <= 0 ? 0 : (volume / maxVolume * 100)).round()}%',
-        onPressed: () {
-          if (volume > 0) {
-            _lastVolume = volume;
-            _player.setVolume(0, showIndicator: false);
-          } else {
-            _player.setVolume(
-              _lastVolume > 0 ? _lastVolume : maxVolume / 2,
-              showIndicator: false,
-            );
+      return Listener(
+        onPointerSignal: (event) {
+          if (event is PointerScrollEvent && maxVolume > 0) {
+            final next = (volume + (event.scrollDelta.dy > 0 ? -0.05 : 0.05))
+                .clamp(0.0, maxVolume);
+            _player.setVolume(next, showIndicator: false);
+            _pokeBar();
           }
-          _pokeBar();
         },
-        icon: Icon(icon, color: Colors.white, size: 20),
+        child: _barButton(
+          tooltip:
+              '音量 ${(maxVolume <= 0 ? 0 : (volume / maxVolume * 100)).round()}%',
+          width: width,
+          onTap: () {
+            if (volume > 0) {
+              _lastVolume = volume;
+              _player.setVolume(0, showIndicator: false);
+            } else {
+              _player.setVolume(
+                _lastVolume > 0 ? _lastVolume : maxVolume / 2,
+                showIndicator: false,
+              );
+            }
+            _pokeBar();
+          },
+          icon: Icon(icon, color: Colors.white, size: 22),
+        ),
       );
     });
   }
 
   /// 弹幕显示开关(一键开关,不用进设置)
-  Widget _danmakuButton() {
+  Widget _danmakuButton({double width = 38}) {
     return Obx(
-      () => IconButton(
+      () => _barButton(
         tooltip: '弹幕开关',
-        onPressed: () {
+        width: width,
+        onTap: () {
           _player.enableShowDanmaku.toggle();
           _pokeBar();
         },
@@ -875,28 +1040,29 @@ class _FeaturedFeedPageState extends State<FeaturedFeedPage> {
               ? Icons.subtitles
               : Icons.subtitles_off_outlined,
           color: Colors.white,
-          size: 20,
+          size: 22,
         ),
       ),
     );
   }
 
   /// 弹幕设置:展开与视频页一致的弹幕样式面板
-  Widget _danmakuSettingButton(BuildContext context) {
-    return IconButton(
+  Widget _danmakuSettingButton({double width = 38}) {
+    return _barButton(
       tooltip: '弹幕设置',
-      onPressed: () {
+      width: width,
+      onTap: () {
         _probeOpen.toggle();
         _pokeBar();
       },
-      icon: const Icon(Icons.tune, color: Colors.white, size: 20),
+      icon: const Icon(Icons.tune, color: Colors.white, size: 22),
     );
   }
 
   /// 当前这条视频的文字层(**常驻,画在视频层之上**)。
   /// 之前把它放在 PageView 的每一页里,会被 BoxFit.contain 的视频连同黑边
   /// 一起盖住 —— 用户看到的就是"UP 名称与简介被视频遮挡"。
-  Widget _buildTextOverlay() {
+  Widget _buildTextOverlay(double bottomInset) {
     return Obx(() {
       final index = _current;
       final list = _controller.feedList;
@@ -932,7 +1098,7 @@ class _FeaturedFeedPageState extends State<FeaturedFeedPage> {
           Positioned(
             left: 16,
             right: 88,
-            bottom: _bottomInset,
+            bottom: bottomInset,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -988,7 +1154,7 @@ class _FeaturedFeedPageState extends State<FeaturedFeedPage> {
   }
 
   /// 右侧操作栏。**独立成层并排在视频层之后**,才不会被视频纹理盖住。
-  Widget _buildActionRail() {
+  Widget _buildActionRail(double bottomInset) {
     return Obx(() {
       final index = _current;
       final list = _controller.feedList;
@@ -1003,7 +1169,7 @@ class _FeaturedFeedPageState extends State<FeaturedFeedPage> {
           _controller.replyBvid.value == item.bvid;
       return Positioned(
         right: 12,
-        bottom: _bottomInset,
+        bottom: bottomInset,
         child: Column(
           children: [
             _action(
