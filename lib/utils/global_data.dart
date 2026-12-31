@@ -1,7 +1,7 @@
 import 'package:PiliPlus/utils/storage_pref.dart';
 
 class GlobalData {
-  int imgQuality = Pref.picQuality;
+  late int imgQuality = Pref.picQuality;
 
   num? coins;
 
@@ -11,13 +11,13 @@ class GlobalData {
     }
   }
 
-  Set<int> blackMids = Pref.blackMids;
+  late Set<int> blackMids = Pref.blackMids;
 
-  bool dynamicsWaterfallFlow = Pref.dynamicsWaterfallFlow;
+  late bool dynamicsWaterfallFlow = Pref.dynamicsWaterfallFlow;
 
-  bool showMedal = Pref.showMedal;
+  late bool showMedal = Pref.showMedal;
 
-  bool horizontalScreen = Pref.horizontalScreen;
+  late bool horizontalScreen = Pref.horizontalScreen;
 
   // 稍后再看本地状态缓存(aid -> 是否已加入)。
   // 服务端没有"单个视频是否在稍后再看"的查询接口(#3139),

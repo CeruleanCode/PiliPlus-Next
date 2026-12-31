@@ -547,6 +547,7 @@ class _FeaturedFeedPageState extends State<FeaturedFeedPage> {
                 key: ValueKey(cid),
                 cid: cid,
                 playerController: _player,
+                isPipMode: false,
                 isFullScreen: false,
                 isFileSource: false,
               ),
@@ -1080,6 +1081,7 @@ class _FeaturedFeedPageState extends State<FeaturedFeedPage> {
       cid: item.cid ?? 0,
       title: item.title,
       cover: item.cover,
+      dimension: null,
     );
   }
 

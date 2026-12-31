@@ -51,15 +51,15 @@ class PlayerTabBarLayout
     required this.tabsLength,
     required this.dividerColor,
     required this.tabbar,
-    required this.sendBtn,
+    this.sendBtn,
     required this.dmBtn,
   });
 
   final int tabsLength;
   final Color dividerColor;
 
-  final Widget tabbar;
-  final Widget sendBtn;
+  final Widget? tabbar;
+  final Widget? sendBtn;
   final Widget dmBtn;
 
   @override
@@ -93,8 +93,8 @@ class PlayerTabBarLayout
 
 class _RenderPlayerTabBarLayout extends RenderBox
     with SlottedContainerRenderObjectMixin<_VideoCoverType, RenderBox> {
-  RenderBox get tabbar => childForSlot(.tabbar)!;
-  RenderBox get sendBtn => childForSlot(.sendBtn)!;
+  RenderBox? get tabbar => childForSlot(.tabbar);
+  RenderBox? get sendBtn => childForSlot(.sendBtn);
   RenderBox get dmBtn => childForSlot(.dmBtn)!;
 
   _RenderPlayerTabBarLayout({
@@ -129,16 +129,20 @@ class _RenderPlayerTabBarLayout extends RenderBox
     var dx = maxWidth - _kDmBtnSize - _kPaddingRight;
     setOffset(dmBtn, Offset(dx, _kDmBtnDy));
 
-    final sendBtn = this.sendBtn..layout(_kSendBtnC);
-    dx -= _kSendBtnWidth;
-    setOffset(sendBtn, Offset(dx, _kSendBtnDy));
+    if (this.sendBtn case final sendBtn?) {
+      sendBtn.layout(_kSendBtnC);
+      dx -= _kSendBtnWidth;
+      setOffset(sendBtn, Offset(dx, _kSendBtnDy));
+    }
 
     final tabbar = this.tabbar;
-    final tabbarWidth = math.max(0.0, math.min(dx, 96.0 * _tabsLength));
-    tabbar.layout(
-      BoxConstraints.tightFor(width: tabbarWidth, height: _kTabBarHeight),
-    );
-    setOffset(tabbar, .zero);
+    if (tabbar != null) {
+      final tabbarWidth = math.max(0.0, math.min(dx, 96.0 * _tabsLength));
+      tabbar.layout(
+        BoxConstraints.tightFor(width: tabbarWidth, height: _kTabBarHeight),
+      );
+      setOffset(tabbar, .zero);
+    }
 
     size = constraints.constrainDimensions(maxWidth, _kTabBarHeight);
   }
