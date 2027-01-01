@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:PiliPlus/http/fav.dart';
 import 'package:PiliPlus/http/loading_state.dart';
 import 'package:PiliPlus/models/common/rcmd_source.dart';
 import 'package:PiliPlus/http/video.dart';
@@ -400,11 +401,83 @@ class FeatureFeedController extends GetxController {
     );
     if (res case Success()) {
       coined[index] = true;
+      final detail = details[index];
+      final stat = detail?.stat;
+      if (stat != null) {
+        stat.coin += multiply;
+        if (coinWithLike && !(liked[index] ?? false)) stat.like++;
+      }
       if (coinWithLike) liked[index] = true;
+      if (detail != null) details[index] = detail;
       GlobalData().afterCoin(multiply);
       SmartDialog.showToast('投币成功');
     } else {
       res.toast();
+    }
+  }
+
+  /// 防重复点击的下标集合
+  final Set<int> _favBusy = {};
+
+  /// 收藏/取消收藏(快速收藏到默认收藏夹,与详情页快速收藏同一套接口)
+  Future<void> toggleFav(int index) async {
+    if (index < 0 || index >= feedList.length) return;
+    final rid = feedList[index].aid;
+    if (rid == null) return;
+    if (!isLogin) {
+      SmartDialog.showToast('请先登录');
+      return;
+    }
+    if (!_favBusy.add(index)) return;
+    try {
+      final query = await FavHttp.videoInFolder(
+        mid: Accounts.main.mid,
+        rid: rid,
+        type: 2,
+      );
+      if (query case Success(:final response)) {
+        final folders = response.list ?? const [];
+        if (folders.isEmpty) {
+          SmartDialog.showToast('未找到可用收藏夹');
+          return;
+        }
+        final inFolder = folders.any((e) => e.favState == 1);
+        final LoadingState<void> result;
+        if (inFolder) {
+          result = await FavHttp.unfavAll(rid: rid, type: 2);
+        } else {
+          final presetId = Pref.quickFavId;
+          final targetId =
+              presetId != null && folders.any((e) => e.id == presetId)
+              ? presetId
+              : folders.first.id;
+          result = await FavHttp.favVideo(
+            resources: '$rid:2',
+            addIds: targetId.toString(),
+          );
+        }
+        if (result.isSuccess) {
+          final next = !inFolder;
+          faved[index] = next;
+          final detail = details[index];
+          final stat = detail?.stat;
+          if (stat != null) {
+            stat.favorite = next
+                ? stat.favorite + 1
+                : (stat.favorite > 0 ? stat.favorite - 1 : 0);
+            details[index] = detail!;
+          }
+          SmartDialog.showToast(next ? '收藏成功' : '取消收藏成功');
+        } else {
+          result.toast();
+        }
+      } else {
+        query.toast();
+      }
+    } catch (_) {
+      SmartDialog.showToast('收藏操作失败');
+    } finally {
+      _favBusy.remove(index);
     }
   }
 

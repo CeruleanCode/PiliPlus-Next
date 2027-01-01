@@ -4,6 +4,9 @@ import 'package:PiliPlus/models/common/nav_bar_config.dart';
 import 'package:PiliPlus/models/model_rec_video_item.dart';
 import 'package:PiliPlus/common/widgets/progress_bar/audio_video_progress_bar.dart';
 import 'package:PiliPlus/pages/danmaku/view.dart';
+import 'package:PiliPlus/models/common/video/video_type.dart';
+import 'package:PiliPlus/pages/dynamics_repost/view.dart';
+import 'package:PiliPlus/pages/feature_feed/action_rail.dart';
 import 'package:PiliPlus/pages/feature_feed/controller.dart';
 import 'package:PiliPlus/pages/feature_feed/reply_panel.dart';
 import 'package:PiliPlus/pages/main/controller.dart';
@@ -11,12 +14,15 @@ import 'package:PiliPlus/pages/video/pay_coins/view.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
 import 'package:PiliPlus/plugin/pl_player/utils/danmaku_options.dart';
 import 'package:PiliPlus/plugin/pl_player/widgets/danmaku_input_bar.dart';
+import 'package:PiliPlus/utils/android/android_helper.dart';
 import 'package:PiliPlus/utils/duration_utils.dart';
 import 'package:PiliPlus/utils/id_utils.dart';
 import 'package:PiliPlus/utils/page_utils.dart';
 import 'package:PiliPlus/utils/platform_utils.dart';
 import 'package:PiliPlus/utils/storage.dart';
+import 'package:PiliPlus/utils/share_utils.dart';
 import 'package:PiliPlus/utils/storage_key.dart';
+import 'package:PiliPlus/utils/utils.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -43,6 +49,7 @@ class FeaturedFeedPage extends StatefulWidget {
 }
 
 class _FeaturedFeedPageState extends State<FeaturedFeedPage> {
+  final RxInt _currentIndex = 0.obs;
   final FeatureFeedController _controller = Get.put(FeatureFeedController());
   final PageController _pageController = PageController();
 
@@ -172,6 +179,7 @@ class _FeaturedFeedPageState extends State<FeaturedFeedPage> {
 
   /// 换页后要一起跟着换的东西:展开中的评论区、已赞/已投币状态。
   void _onPageChanged(int index) {
+    _currentIndex.value = index;
     final wasOpen = _controller.showReply.value;
     final prevBvid = _controller.replyBvid.value;
     _controller
@@ -339,6 +347,7 @@ class _FeaturedFeedPageState extends State<FeaturedFeedPage> {
         controller: _pageController,
         itemCount: list.length + 1,
         onPageChanged: (index) {
+          _currentIndex.value = index;
           if (index >= list.length) {
             _controller.loadMore();
             return;
@@ -1064,7 +1073,7 @@ class _FeaturedFeedPageState extends State<FeaturedFeedPage> {
   /// 一起盖住 —— 用户看到的就是"UP 名称与简介被视频遮挡"。
   Widget _buildTextOverlay(double bottomInset) {
     return Obx(() {
-      final index = _current;
+      final index = _currentIndex.value;
       final list = _controller.feedList;
       final loading = _player.dataStatus.value == .loading;
       if (index < 0 || index >= list.length) {
@@ -1077,6 +1086,9 @@ class _FeaturedFeedPageState extends State<FeaturedFeedPage> {
       final item = list[index];
       final detail = _controller.details[index];
       final error = _controller.playerError.value;
+      final title = detail?.title ?? item.title;
+      final upName = detail?.owner?.name ?? item.owner.name ?? '';
+      final mid = detail?.owner?.mid ?? item.owner.mid;
       return Stack(
         fit: StackFit.expand,
         children: [
@@ -1095,57 +1107,46 @@ class _FeaturedFeedPageState extends State<FeaturedFeedPage> {
                 ),
               ),
             ),
+          // 顶栏左侧: 单行省略视频标题(白字 + 阴影, 不拦截手势/返回按钮)
           Positioned(
+            top: 12,
             left: 16,
-            right: 88,
-            bottom: bottomInset,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  detail?.title ?? item.title,
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 15,
-                    height: 1.4,
-                    shadows: [
-                      Shadow(blurRadius: 4, color: Colors.black),
-                      Shadow(blurRadius: 10, color: Colors.black54),
-                    ],
-                  ),
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                const SizedBox(height: 6),
-                if ((detail?.desc ?? '').isNotEmpty)
-                  Text(
-                    detail!.desc!,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 12,
-                      height: 1.4,
-                      shadows: [
-                        Shadow(blurRadius: 4, color: Colors.black),
-                        Shadow(blurRadius: 10, color: Colors.black54),
-                      ],
+            right: 72,
+            child: IgnorePointer(
+              child: Text(
+                title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 16,
+                  fontWeight: FontWeight.w600,
+                  height: 1.35,
+                  shadows: [
+                    Shadow(
+                      color: Colors.black87,
+                      blurRadius: 6,
+                      offset: Offset(0, 1),
                     ),
-                    maxLines: 3,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                const SizedBox(height: 6),
-                Text(
-                  '@${detail?.owner?.name ?? item.owner.name}'
-                  '  ${DurationUtils.formatDuration(item.duration)}',
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 12,
-                    shadows: [
-                      Shadow(blurRadius: 4, color: Colors.black),
-                      Shadow(blurRadius: 10, color: Colors.black54),
-                    ],
-                  ),
+                    Shadow(color: Colors.black54, blurRadius: 14),
+                  ],
                 ),
-              ],
+              ),
+            ),
+          ),
+          // 底部: @UP 主昵称, 整行可点进空间(桌面 hover 提示与下划线高亮)
+          Positioned(
+            left: 10,
+            right: 96,
+            bottom: bottomInset,
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: _UpNameLink(
+                name: upName,
+                onTap: mid != null && mid > 0
+                    ? () => Get.toNamed('/member?mid=$mid')
+                    : null,
+              ),
             ),
           ),
         ],
@@ -1154,15 +1155,17 @@ class _FeaturedFeedPageState extends State<FeaturedFeedPage> {
   }
 
   /// 右侧操作栏。**独立成层并排在视频层之后**,才不会被视频纹理盖住。
+  /// 右侧操作栏(B站官方精选页样式)。**独立成层并排在视频层之后**,才不会被视频纹理盖住。
   Widget _buildActionRail(double bottomInset) {
     return Obx(() {
-      final index = _current;
+      final index = _currentIndex.value;
       final list = _controller.feedList;
       if (index < 0 || index >= list.length) return const SizedBox.shrink();
       final item = list[index];
       final detail = _controller.details[index];
       final liked = _controller.liked[index] ?? false;
       final coined = _controller.coined[index] ?? false;
+      final faved = _controller.faved[index] ?? false;
       final replyOpen =
           _controller.showReply.value &&
           item.bvid != null &&
@@ -1170,53 +1173,108 @@ class _FeaturedFeedPageState extends State<FeaturedFeedPage> {
       return Positioned(
         right: 12,
         bottom: bottomInset,
-        child: Column(
-          children: [
-            _action(
-              icon: liked ? Icons.thumb_up : Icons.thumb_up_outlined,
-              iconColor: liked ? const Color(0xFFFB7299) : Colors.white,
-              label: _fmt(detail?.stat?.like ?? item.stat.like),
-              onTap: () => _controller.toggleLike(index),
-              // 长按点赞 = 一键三连(B 站客户端同款手势)
-              onLongPress: () => _controller.triple(index),
-            ),
-            const SizedBox(height: 18),
-            _action(
-              icon: coined
-                  ? Icons.monetization_on
-                  : Icons.monetization_on_outlined,
-              iconColor: coined ? const Color(0xFFF5C542) : Colors.white,
-              label: _fmt(detail?.stat?.coin ?? 0),
-              onTap: () => _showCoinPanel(index),
-            ),
-            const SizedBox(height: 18),
-            _action(
-              icon: replyOpen ? Icons.chat_bubble : Icons.chat_bubble_outline,
-              iconColor: replyOpen ? const Color(0xFFFB7299) : Colors.white,
-              label: _fmt(detail?.stat?.reply ?? item.stat.danmu),
-              onTap: () => _controller.openReply(index),
-            ),
-            const SizedBox(height: 18),
-            _action(
-              icon: Icons.reply_outlined,
-              label: _fmt(detail?.stat?.share ?? item.stat.view),
-              onTap: () {
-                Clipboard.setData(
-                  ClipboardData(text: _controller.shareLink(index)),
-                );
-                SmartDialog.showToast('链接已复制');
-              },
-            ),
-            const SizedBox(height: 18),
-            _action(
-              icon: Icons.more_vert,
-              label: '详情',
-              onTap: () => _openDetail(item),
-            ),
-          ],
+        child: FeatureFeedActionRail(
+          // 切到另一条视频时销毁旧动画 State, 避免长按中途残留状态带到新视频
+          key: ValueKey('rail_${item.bvid}_$index'),
+          liked: liked,
+          coined: coined,
+          faved: faved,
+          replyOpen: replyOpen,
+          likeText: _fmt(detail?.stat?.like ?? item.stat.like),
+          coinText: _fmt(detail?.stat?.coin),
+          favText: _fmt(detail?.stat?.favorite),
+          replyText: _fmt(detail?.stat?.reply ?? item.stat.danmu),
+          shareText: _fmt(detail?.stat?.share),
+          onTapLike: () => _controller.toggleLike(index),
+          onTapCoin: () => _showCoinPanel(index),
+          onTapFav: () => _controller.toggleFav(index),
+          onTapReply: () => _controller.openReply(index),
+          onTapShare: () => _showShareDialog(index),
+          onTapMore: () => _openDetail(item),
+          // 长按点赞走满胶囊进度后触发一键三连
+          onTriple: () => _controller.triple(index),
         ),
       );
     });
+  }
+
+  /// 分享弹窗: 与视频详情页分享面板同一套动作(复制链接/其它app/分享/动态/消息)。
+  void _showShareDialog(int index) {
+    final list = _controller.feedList;
+    if (index < 0 || index >= list.length) return;
+    final item = list[index];
+    final detail = _controller.details[index];
+    final bvid = item.bvid;
+    if (bvid == null) return;
+    final videoUrl = _controller.shareLink(index);
+    final title = detail?.title ?? item.title;
+    final pic = detail?.pic ?? item.cover;
+    final ownerName = detail?.owner?.name ?? item.owner.name ?? '';
+    final mid = detail?.owner?.mid ?? item.owner.mid;
+    final aid = detail?.aid ?? item.aid;
+
+    Widget tile(String text, VoidCallback onTap) => ListTile(
+      dense: true,
+      title: Text(text, style: const TextStyle(fontSize: 14)),
+      onTap: () {
+        Get.back();
+        onTap();
+      },
+    );
+
+    showDialog(
+      context: context,
+      builder: (_) => SimpleDialog(
+        clipBehavior: Clip.hardEdge,
+        contentPadding: const EdgeInsets.symmetric(vertical: 12),
+        children: [
+          tile('复制链接', () => Utils.copyText(videoUrl)),
+          if (PlatformUtils.isMobile) ...[
+            tile('其它app打开', () => PiliAndroidHelper.openUrl(videoUrl)),
+            tile(
+              '分享视频',
+              () => ShareUtils.shareText('$title UP主: $ownerName - $videoUrl'),
+            ),
+          ],
+          if (_controller.isLogin && aid != null) ...[
+            tile('分享至动态', () {
+              showModalBottomSheet(
+                context: context,
+                isScrollControlled: true,
+                useSafeArea: true,
+                builder: (_) => RepostPanel(
+                  rid: aid,
+                  dynType: 8,
+                  pic: pic,
+                  title: title,
+                  uname: ownerName,
+                  replyInfo: (oid: aid, replyType: VideoType.ugc.replyType),
+                  mentionItem: detail?.owner?.mentionItem,
+                ),
+              );
+            }),
+            tile('分享至消息', () {
+              try {
+                PageUtils.pmShare(
+                  context,
+                  content: {
+                    'id': aid.toString(),
+                    'title': title,
+                    'headline': title,
+                    'source': 5,
+                    'thumb': pic ?? '',
+                    'author': ownerName,
+                    'author_id': (mid ?? 0).toString(),
+                  },
+                );
+              } catch (e) {
+                SmartDialog.showToast(e.toString());
+              }
+            }),
+          ],
+        ],
+      ),
+    );
   }
 
   /// 投币:用**原版**的投币面板(带 1币/2币 与「同时点赞」),与视频详情页一致
@@ -1250,70 +1308,92 @@ class _FeaturedFeedPageState extends State<FeaturedFeedPage> {
       dimension: null,
     );
   }
+}
 
-  /// 单个操作按钮:**B 站播放器同款**——半透明圆底 + 图标 + 数字。
-  ///
-  /// 圆底不是装饰:视频本身经常是纯白画面,没有底板的白色图标和数字会
-  /// 完全融进背景里(用户报的"白底看不见")。
-  Widget _action({
-    required IconData icon,
-    required String label,
-    required VoidCallback onTap,
-    Color iconColor = Colors.white,
-    VoidCallback? onLongPress,
-  }) {
-    return SizedBox(
-      width: 56,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Material(
-            type: MaterialType.transparency,
-            child: InkResponse(
-              radius: 26,
-              containedInkWell: true,
-              customBorder: const CircleBorder(),
-              onTap: onTap,
-              onLongPress: onLongPress,
-              overlayColor: WidgetStateProperty.resolveWith((states) {
-                if (states.contains(WidgetState.pressed)) {
-                  return Colors.white.withValues(alpha: 0.28);
-                }
-                if (states.contains(WidgetState.hovered)) {
-                  return Colors.white.withValues(alpha: 0.18);
-                }
-                return null;
-              }),
-              child: Container(
-                width: 44,
-                height: 44,
-                alignment: Alignment.center,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: Colors.black.withValues(alpha: 0.38),
-                  border: Border.all(
-                    color: Colors.white.withValues(alpha: 0.24),
+/// 底部 @UP 主昵称链接: 整行可点, 桌面 hover 显示 Tooltip + 手型光标 + 高亮。
+class _UpNameLink extends StatefulWidget {
+  const _UpNameLink({required this.name, this.onTap});
+
+  final String name;
+  final VoidCallback? onTap;
+
+  @override
+  State<_UpNameLink> createState() => _UpNameLinkState();
+}
+
+class _UpNameLinkState extends State<_UpNameLink> {
+  bool _hovered = false;
+
+  void _setHover(bool value) {
+    if (value != _hovered && mounted) setState(() => _hovered = value);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.name.isEmpty) return const SizedBox.shrink();
+    final primary = Theme.of(context).colorScheme.primary;
+    final fg = _hovered ? primary : Colors.white;
+
+    final content = MouseRegion(
+      cursor: widget.onTap != null
+          ? SystemMouseCursors.click
+          : SystemMouseCursors.basic,
+      onEnter: (_) => _setHover(true),
+      onExit: (_) => _setHover(false),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 150),
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+          decoration: BoxDecoration(
+            color: _hovered
+                ? Colors.white.withValues(alpha: 0.16)
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(4),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Flexible(
+                child: Text(
+                  '@${widget.name}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: fg,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                    height: 1.25,
+                    decoration: TextDecoration.underline,
+                    decorationColor: fg,
+                    decorationThickness: 1.2,
+                    shadows: const [
+                      Shadow(
+                        color: Colors.black87,
+                        blurRadius: 4,
+                        offset: Offset(0, 1),
+                      ),
+                      Shadow(color: Colors.black54, blurRadius: 8),
+                    ],
                   ),
                 ),
-                child: Icon(icon, color: iconColor, size: 24),
               ),
-            ),
+            ],
           ),
-          const SizedBox(height: 3),
-          Text(
-            label,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(
-              color: Colors.white,
-              fontSize: 11,
-              fontWeight: FontWeight.w500,
-              shadows: [Shadow(blurRadius: 4, color: Colors.black54)],
-            ),
-          ),
-        ],
+        ),
       ),
     );
+
+    // 仅桌面端加悬停 Tooltip, 触屏直接点击跳转
+    if (PlatformUtils.isDesktop) {
+      return Tooltip(
+        message: '进入 UP 主主页',
+                waitDuration: const Duration(milliseconds: 400),
+        child: content,
+      );
+    }
+    return content;
   }
 }
 
