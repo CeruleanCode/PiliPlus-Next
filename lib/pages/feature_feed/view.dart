@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:PiliPlus/models/common/nav_bar_config.dart';
 import 'package:PiliPlus/models/model_rec_video_item.dart';
@@ -12,7 +13,9 @@ import 'package:PiliPlus/pages/feature_feed/reply_panel.dart';
 import 'package:PiliPlus/pages/main/controller.dart';
 import 'package:PiliPlus/pages/video/pay_coins/view.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
+import 'package:PiliPlus/plugin/pl_player/models/play_repeat.dart';
 import 'package:PiliPlus/plugin/pl_player/utils/danmaku_options.dart';
+import 'package:PiliPlus/plugin/pl_player/view/view.dart' show VideoShotImage;
 import 'package:PiliPlus/plugin/pl_player/widgets/danmaku_input_bar.dart';
 import 'package:PiliPlus/utils/android/android_helper.dart';
 import 'package:PiliPlus/utils/duration_utils.dart';
@@ -22,6 +25,7 @@ import 'package:PiliPlus/utils/platform_utils.dart';
 import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/share_utils.dart';
 import 'package:PiliPlus/utils/storage_key.dart';
+import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:PiliPlus/utils/utils.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -97,6 +101,26 @@ class _FeaturedFeedPageState extends State<FeaturedFeedPage> {
   /// 弹幕设置面板是否展开(内联面板,不走 navigator)
   final RxBool _probeOpen = false.obs;
 
+  /// 播放增强开关面板(帧预览/高能进度条/自动续播/自动连播)
+  final RxBool _feedOptOpen = false.obs;
+
+  /// 鼠标悬停进度条时对应的秒数(-1 表示未悬停)
+  final RxInt _hoverSec = (-1).obs;
+
+  /// 高能曲线锚点测量:轨道与控制条同坐标系测距,避免控制条滑出时读取位置漂移
+  final GlobalKey _controlBarKey = GlobalKey();
+  final GlobalKey _trackKey = GlobalKey();
+  final RxDouble _curveTrackBottom = 54.0.obs;
+  bool _curveMeasureScheduled = false;
+
+  /// 帧预览异步拿到 imgXSize/imgYSize 后,只刷新预览子树
+  final RxInt _previewSizeTick = 0.obs;
+
+  StreamSubscription<int>? _tabSub;
+  Worker? _resumeNoticeWorker;
+  bool _resumeOnTabReturn = false;
+  bool _autoNextPending = false;
+
   void _attachPlayingStream() {
     if (_playingSub != null) return;
     final player = _player.videoPlayerController;
@@ -134,26 +158,80 @@ class _FeaturedFeedPageState extends State<FeaturedFeedPage> {
         _controller.syncRelation(0);
       }
     });
-    // 切到其它标签时暂停播放,回到精选时恢复
-    _mainController.selectedIndex.listen((index) {
-      final player = _controller.playerController.videoPlayerController;
-      if (player == null) return;
+    // 自动连播:播完由控制器回调视图,带动 PageView 一起翻页
+    _controller.onAutoNext = _handleAutoNext;
+    // 续播恢复成功:短暂亮出播放条,并同步弹出“已从上次位置继续”提示胶囊
+    _resumeNoticeWorker = ever<int?>(_controller.resumeNoticeMs, (ms) {
+      if (ms != null && mounted) _pokeBar();
+    });
+    // 切到其它标签时暂停播放,回到精选时仅恢复切走前正在播放的视频
+    _tabSub = _mainController.selectedIndex.listen((index) {
       final featuredIndex = _mainController.navigationBars.indexOf(
         NavigationBarType.featured,
       );
       if (featuredIndex == -1) return;
-      if (index == featuredIndex) {
-        if (!player.state.playing) {
-          player.play();
+      final onFeatured = index == featuredIndex;
+      _controller.isFeedVisible = onFeatured;
+      final player = _controller.playerController.videoPlayerController;
+      if (!onFeatured) {
+        _resumeOnTabReturn = player?.state.playing ?? false;
+        player?.pause();
+        _controller
+          ..saveLocalProgress()
+          ..cancelPendingAutoNext();
+        _hoverSec.value = -1;
+        _dragSec.value = -1;
+        _feedOptOpen.value = false;
+      } else {
+        if (_resumeOnTabReturn && !(player?.state.playing ?? false)) {
+          player?.play();
         }
-      } else if (player.state.playing) {
-        player.pause();
+        _resumeOnTabReturn = false;
       }
     });
   }
 
+  /// 自动连播:跳到下一个视频并同步 PageView 位置。
+  /// 若当前已是列表末尾,先触发 loadMore 并最多等待 3 秒拉新。
+  Future<void> _handleAutoNext() async {
+    if (!mounted || _autoNextPending) return;
+    _autoNextPending = true;
+    try {
+      final cur = _currentIndex.value;
+      if (cur >= _controller.feedList.length - 1 &&
+          !_controller.isLoading.value) {
+        unawaited(_controller.loadMore());
+      }
+      for (var i = 0; i < 20; i++) {
+        if (!mounted ||
+            !_controller.feedAutoNext.value ||
+            !_controller.isFeedVisible ||
+            _currentIndex.value != cur) {
+          return;
+        }
+        if (cur + 1 < _controller.feedList.length) {
+          _gotoPage(cur + 1);
+          return;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 150));
+      }
+      // 末尾仍拉不到下一条:跟随项目播放设置边界行为(列表循环回首条,否则停末尾)
+      if (mounted &&
+          _controller.feedAutoNext.value &&
+          _controller.isFeedVisible &&
+          _currentIndex.value == cur &&
+          Pref.playRepeat == PlayRepeat.listCycle) {
+        _gotoPage(0);
+      }
+    } finally {
+      _autoNextPending = false;
+    }
+  }
+
   @override
   void dispose() {
+    _resumeNoticeWorker?.dispose();
+    _tabSub?.cancel();
     _playingSub?.cancel();
     _frameProbe?.cancel();
     _barTimer?.cancel();
@@ -161,6 +239,7 @@ class _FeaturedFeedPageState extends State<FeaturedFeedPage> {
     _hoverTimer?.cancel();
     _replyScrollCtrl.dispose();
     _pageController.dispose();
+    _controller.onAutoNext = null;
     // 取消自动播放回调,否则控制器已销毁时 playIfExists 会打到旧实例上
     _controller.unbindAutoPlay();
     Get.delete<FeatureFeedController>();
@@ -172,14 +251,22 @@ class _FeaturedFeedPageState extends State<FeaturedFeedPage> {
   // ---- 播放 ----
 
   Future<void> _playAt(int index) async {
+    _dragSec.value = -1;
+    _hoverSec.value = -1;
     await _controller.playAt(index);
+    if (!mounted) return;
     _attachPlayingStream();
     _scheduleBarHide();
   }
 
   /// 换页后要一起跟着换的东西:展开中的评论区、已赞/已投币状态。
   void _onPageChanged(int index) {
+    // 手动滑走立即取消尚未触发的自动连播计时(连播自身已开始执行时计时器已清空,不受影响)
+    _controller.cancelPendingAutoNext();
     _currentIndex.value = index;
+    _dragSec.value = -1;
+    _hoverSec.value = -1;
+    _feedOptOpen.value = false;
     final wasOpen = _controller.showReply.value;
     final prevBvid = _controller.replyBvid.value;
     _controller
@@ -213,7 +300,7 @@ class _FeaturedFeedPageState extends State<FeaturedFeedPage> {
       if (!_playing.value) return;
       if (_hovering.value) return;
       if (_dragSec.value >= 0) return;
-      if (_probeOpen.value) return;
+      if (_probeOpen.value || _feedOptOpen.value) return;
       _showBar.value = false;
     });
   }
@@ -232,7 +319,9 @@ class _FeaturedFeedPageState extends State<FeaturedFeedPage> {
       if (!mounted) return;
       _hovering.value = false;
       _barTimer?.cancel();
-      if (_playing.value) _showBar.value = false;
+      if (_playing.value && !_probeOpen.value && !_feedOptOpen.value) {
+        _showBar.value = false;
+      }
     });
   }
 
@@ -389,6 +478,8 @@ class _FeaturedFeedPageState extends State<FeaturedFeedPage> {
               _buildTextOverlay(inset),
               _buildActionRail(inset),
               _buildControlBar(),
+              // 高能热度曲线:独立悬浮层,随播放条显隐在轨道上方与视频底边间平滑升降
+              _buildDmTrendOverlay(),
               // 弹幕设置面板直接画在 Stack 里(不走 navigator)。
               // 原来用 showModalBottomSheet,按钮能收到点击但面板始终不弹出 ——
               // 内联渲染绕开 navigator/Overlay 依赖,必定可见。
@@ -403,6 +494,55 @@ class _FeaturedFeedPageState extends State<FeaturedFeedPage> {
                         ),
                       )
                     : const SizedBox.shrink(),
+              ),
+              Obx(
+                () => _feedOptOpen.value
+                    ? Positioned(
+                        right: 12,
+                        bottom: inset + 52,
+                        width: panelW,
+                        child: _FeedOptionPanel(
+                          controller: _controller,
+                          onClose: () => _feedOptOpen.value = false,
+                        ),
+                      )
+                    : const SizedBox.shrink(),
+              ),
+              // 自动续播恢复提示(3.5s 自动消失,IgnorePointer 不吃手势)
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: inset + 62,
+                child: Center(
+                  child: Obx(() {
+                    final ms = _controller.resumeNoticeMs.value;
+                    if (ms == null) return const SizedBox.shrink();
+                    return IgnorePointer(
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: const Color(0xD9141418),
+                          borderRadius: BorderRadius.circular(16),
+                          border: Border.all(
+                            color: const Color(0x44FB7299),
+                          ),
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 6,
+                          ),
+                          child: Text(
+                            '已从上次位置继续 · ${DurationUtils.formatDuration((ms / 1000).round())}',
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ),
+                      ),
+                    );
+                  }),
+                ),
               ),
               // 悬停热区:**只是画面底部一条**(控制条所在区域 + 上方一点),
               // 不是整屏。用户明确要求"范围别那么大" —— 光标扫过画面中央不该弹条。
@@ -608,6 +748,7 @@ class _FeaturedFeedPageState extends State<FeaturedFeedPage> {
                 _onExitBarZone();
               },
               child: DecoratedBox(
+                key: _controlBarKey,
                 decoration: BoxDecoration(
                   gradient: LinearGradient(
                     begin: Alignment.topCenter,
@@ -662,6 +803,7 @@ class _FeaturedFeedPageState extends State<FeaturedFeedPage> {
                                     _skipButton(next: true, width: btnW),
                                     _danmakuButton(width: btnW),
                                     _danmakuSettingButton(width: btnW),
+                                    _feedOptionButton(width: btnW),
                                     _speedButton(width: 46),
                                     _volumeIcon(width: btnW),
                                   ],
@@ -690,6 +832,7 @@ class _FeaturedFeedPageState extends State<FeaturedFeedPage> {
                                   const SizedBox(width: 4),
                                   _danmakuButton(),
                                   _danmakuSettingButton(),
+                                  _feedOptionButton(),
                                   _speedButton(),
                                   _volumeIcon(),
                                   _volumeSlider(),
@@ -725,10 +868,11 @@ class _FeaturedFeedPageState extends State<FeaturedFeedPage> {
   /// 表现成"拖了没反应"。
   Widget _buildProgressBar() {
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 10),
+      padding: const EdgeInsets.fromLTRB(10, 12, 10, 0),
       child: LayoutBuilder(
         builder: (context, constraints) {
           final barW = constraints.maxWidth;
+          _scheduleMeasureCurveAnchor();
           void seekToDx(double dx) {
             final dur = _player.duration.value;
             if (dur <= 0 || barW <= 0) return;
@@ -736,63 +880,120 @@ class _FeaturedFeedPageState extends State<FeaturedFeedPage> {
             _player.seekTo(Duration(seconds: (dur * ratio).round()));
           }
 
-          return GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTapDown: (d) {
-              _pokeBar();
-              seekToDx(d.localPosition.dx);
-            },
-            onHorizontalDragStart: (d) {
-              _pokeBar();
-              final dur = _player.duration.value;
-              if (dur > 0 && barW > 0) {
-                _dragSec.value =
-                    (dur * (d.localPosition.dx / barW).clamp(0.0, 1.0)).round();
+          int? secFromDx(double dx) {
+            final dur = _player.duration.value;
+            if (dur <= 0 || barW <= 0) return null;
+            return (dur * (dx / barW).clamp(0.0, 1.0)).round();
+          }
+
+          void onDragTo(double dx) {
+            final sec = secFromDx(dx);
+            if (sec != null) {
+              _dragSec.value = sec;
+              _controller.updatePreviewFrame(sec);
+            }
+          }
+
+          return MouseRegion(
+            onHover: (e) {
+              if (_dragSec.value >= 0) return;
+              final sec = secFromDx(e.localPosition.dx);
+              if (sec != null) {
+                _hoverSec.value = sec;
+                _controller.updatePreviewFrame(sec);
               }
             },
-            onHorizontalDragUpdate: (d) {
-              final dur = _player.duration.value;
-              if (dur > 0 && barW > 0) {
-                _dragSec.value =
-                    (dur * (d.localPosition.dx / barW).clamp(0.0, 1.0)).round();
-              }
+            onExit: (_) {
+              if (_dragSec.value < 0) _hoverSec.value = -1;
             },
-            onHorizontalDragEnd: (_) {
-              final sec = _dragSec.value;
-              if (sec > 0) {
-                _player.seekTo(Duration(seconds: sec));
-                // seekTo 是异步的(要等第一帧),等它把 position 落下去再撤预览,
-                // 否则进度条会"回弹"一下
-                Future.delayed(const Duration(milliseconds: 320), () {
-                  if (mounted) _dragSec.value = -1;
-                });
-              } else {
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTapUp: (d) {
+                _pokeBar();
+                seekToDx(d.localPosition.dx);
+                final sec = secFromDx(d.localPosition.dx);
+                if (sec != null) {
+                  _hoverSec.value = sec;
+                  _controller.updatePreviewFrame(sec);
+                }
+              },
+              onHorizontalDragStart: (d) {
+                _pokeBar();
+                onDragTo(d.localPosition.dx);
+              },
+              onHorizontalDragUpdate: (d) {
+                onDragTo(d.localPosition.dx);
+              },
+              onHorizontalDragEnd: (_) {
+                final sec = _dragSec.value;
+                if (sec > 0) {
+                  _player.seekTo(Duration(seconds: sec));
+                  // seekTo 是异步的,等 position 落下去再撤预览,避免进度条回弹
+                  Future.delayed(const Duration(milliseconds: 320), () {
+                    if (mounted) _dragSec.value = -1;
+                  });
+                } else {
+                  _dragSec.value = -1;
+                }
+                _hoverSec.value = -1;
+                _pokeBar();
+              },
+              onHorizontalDragCancel: () {
                 _dragSec.value = -1;
-              }
-              _pokeBar();
-            },
-            onHorizontalDragCancel: () => _dragSec.value = -1,
-            child: SizedBox(
-              height: 26,
-              child: Center(
-                child: Obx(() {
-                  final dur = _player.duration.value;
-                  final maxSec = dur <= 0 ? 0 : dur;
-                  final dragSec = _dragSec.value;
-                  final shown = dragSec >= 0 ? dragSec : _player.progress;
-                  return ProgressBar(
-                    progress: shown.clamp(0, maxSec),
-                    buffered: _player.buffered.value.clamp(0, maxSec),
-                    total: dur,
-                    progressBarColor: const Color(0xFFFB7299),
-                    baseBarColor: const Color(0x66FFFFFF),
-                    bufferedBarColor: const Color(0x66FB7299),
-                    thumbColor: const Color(0xFFFB7299),
-                    thumbGlowColor: const Color(0x50FB7299),
-                    barHeight: 3.5,
-                    thumbRadius: 5,
-                  );
-                }),
+                _hoverSec.value = -1;
+              },
+              child: SizedBox(
+                height: 28,
+                child: Stack(
+                  clipBehavior: Clip.none,
+                  alignment: Alignment.center,
+                  children: [
+                    Center(
+                      child: KeyedSubtree(
+                        key: _trackKey,
+                        child: Obx(() {
+                          final dur = _player.duration.value;
+                        final maxSec = dur <= 0 ? 0 : dur;
+                        final dragSec = _dragSec.value;
+                        final shown = dragSec >= 0 ? dragSec : _player.progress;
+                        return ProgressBar(
+                          progress: shown.clamp(0, maxSec),
+                          buffered: _player.buffered.value.clamp(0, maxSec),
+                          total: dur,
+                          progressBarColor: const Color(0xFFFB7299),
+                          baseBarColor: const Color(0x66FFFFFF),
+                          bufferedBarColor: const Color(0x66FB7299),
+                          thumbColor: const Color(0xFFFB7299),
+                          thumbGlowColor: const Color(0x50FB7299),
+                          barHeight: 3.5,
+                          thumbRadius: 5,
+                        );
+                        }),
+                      ),
+                    ),
+                    // 帧预览浮层(悬停或拖动时显示在指针上方,局部 Obx 重建)
+                    Positioned.fill(
+                      child: IgnorePointer(
+                        child: Obx(() {
+                          final dragSec = _dragSec.value;
+                          final hoverSec = _hoverSec.value;
+                          final targetSec = dragSec >= 0 ? dragSec : hoverSec;
+                          final durSec = _player.duration.value > 0
+                              ? _player.duration.value
+                              : 1;
+                          return _SeekPreviewHost(
+                            barW: barW,
+                            targetSec: _controller.feedSeekPreview.value
+                                ? targetSec
+                                : -1,
+                            builder: (sec) =>
+                                _buildSeekPreview(barW, sec, durSec),
+                          );
+                        }),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
           );
@@ -1055,6 +1256,199 @@ class _FeaturedFeedPageState extends State<FeaturedFeedPage> {
     );
   }
 
+  /// 高能热度曲线悬浮层:开启后一直存在;播放条显示时停在轨道正上方,
+  /// 播放条隐藏时沿底部平滑下降贴到视频底边;再次显示时平滑升回轨道上方。
+  Widget _buildDmTrendOverlay() {
+    return Obx(() {
+      if (!_controller.feedDmChart.value) return const SizedBox.shrink();
+      final values = _controller.dmTrend.value?.dataOrNull;
+      if (values == null || values.isEmpty) return const SizedBox.shrink();
+      final dmCid = _controller.dmTrendCid;
+      if (dmCid == null || dmCid != _player.cid) {
+        return const SizedBox.shrink();
+      }
+      final dur = _player.duration.value;
+      final barShown = _showBar.value || !_playing.value || _hovering.value;
+      final trackBottom = _curveTrackBottom.value;
+      final ratio = dur > 0
+          ? (_player.progress / dur).clamp(0.0, 1.0).toDouble()
+          : 0.0;
+      return AnimatedPositioned(
+        duration: const Duration(milliseconds: 300),
+        curve: Curves.easeOutCubic,
+        left: 16,
+        right: 16,
+        bottom: barShown ? trackBottom : 0.0,
+        height: barShown ? 26 : 18,
+        child: IgnorePointer(
+          child: RepaintBoundary(
+            child: CustomPaint(
+              painter: _DmTrendPainter(values, ratio),
+              size: Size.infinite,
+            ),
+          ),
+        ),
+      );
+    });
+  }
+
+  /// 测量轨道顶面相对底部控制条底边的距离(坐标在同一控制条内,不受滑动影响),
+  /// 换算成曲线底边 bottom;只在布局变化后的帧末执行,值变化才通知重建。
+  void _scheduleMeasureCurveAnchor() {
+    if (_curveMeasureScheduled) return;
+    _curveMeasureScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _curveMeasureScheduled = false;
+      if (!mounted) return;
+      final barBox =
+          _controlBarKey.currentContext?.findRenderObject() as RenderBox?;
+      final trackBox =
+          _trackKey.currentContext?.findRenderObject() as RenderBox?;
+      if (barBox == null ||
+          trackBox == null ||
+          !barBox.hasSize ||
+          !trackBox.hasSize ||
+          barBox.size.height <= 0 ||
+          trackBox.size.width <= 0) {
+        return;
+      }
+      final origin = trackBox.localToGlobal(Offset.zero, ancestor: barBox);
+      final trackBoxTopAboveBarBottom = barBox.size.height - origin.dy;
+      final paintedTrackTopAboveBarBottom =
+          trackBoxTopAboveBarBottom - (trackBox.size.height - 3.5) / 2;
+      final next = paintedTrackTopAboveBarBottom + 2.0;
+      if (next.isFinite &&
+          next > 8 &&
+          (next - _curveTrackBottom.value).abs() > 0.25) {
+        _curveTrackBottom.value = next;
+      }
+    });
+  }
+
+  /// 进度条上方的帧预览缩略图(约 120x68dp,圆角轻阴影,复用 VideoShotImage 自带雪碧图裁切与时间标签):
+  /// 水平居中指针,靠近进度条边缘时向另一侧翻转避免越界;雪碧图未就绪时退化为时间胶囊。
+  Widget _buildSeekPreview(double barW, int targetSec, int durSec) {
+    final _ = _previewSizeTick.value;
+    final data = _controller.videoShot.value?.dataOrNull;
+    final label = DurationUtils.formatDuration(targetSec);
+    final safeDur = durSec > 0 ? durSec : 1;
+    final pointerX = (targetSec / safeDur * barW).clamp(0.0, barW).toDouble();
+
+    if (data != null &&
+        data.image.isNotEmpty &&
+        data.index.length > 1) {
+      final imgXSize = data.imgXSize;
+      final imgYSize = data.imgYSize;
+      const h = 68.0;
+      final hasSize = imgXSize > 0 && imgYSize > 0;
+      final w = hasSize ? h * imgXSize / imgYSize : 120.0;
+      final cols = data.imgXLen > 0 ? data.imgXLen : 10;
+      final perPage = data.totalPerImage > 0 ? data.totalPerImage : cols * 10;
+      final maxFrame = data.index.length - 2 > 0 ? data.index.length - 2 : 0;
+      final frame = _controller.previewFrameIndex.value.clamp(0, maxFrame);
+      final pageIndex = (frame ~/ perPage).clamp(0, data.image.length - 1);
+      final align = frame % perPage;
+      final x = align % cols;
+      final y = align ~/ cols;
+      final url = data.image[pageIndex];
+
+      var left = pointerX - w / 2;
+      if (left < 0) {
+        left = pointerX + 10;
+      } else if (left + w > barW) {
+        left = pointerX - w - 10;
+      }
+      left = left.clamp(0.0, math.max(0.0, barW - w)).toDouble();
+
+      return Stack(
+        clipBehavior: Clip.none,
+        children: [
+          Positioned(
+            left: left,
+            bottom: 44,
+            width: w,
+            height: h,
+            child: RepaintBoundary(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: const Color(0xE618181B),
+                  borderRadius: BorderRadius.circular(10),
+                  boxShadow: const [
+                    BoxShadow(
+                      color: Colors.black54,
+                      blurRadius: 10,
+                      offset: Offset(0, 3),
+                    ),
+                  ],
+                ),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(10),
+                  child: Stack(
+                    alignment: Alignment.center,
+                    children: [
+                      Text(
+                        label,
+                        style: const TextStyle(
+                          color: Colors.white54,
+                          fontSize: 12,
+                        ),
+                      ),
+                      VideoShotImage(
+                        key: ValueKey(url),
+                        imageCache: _controller.previewCache,
+                        url: url,
+                        x: x,
+                        y: y,
+                        imgXSize: imgXSize,
+                        imgYSize: imgYSize,
+                        height: h,
+                        onSetSize: (xSize, ySize) {
+                          data
+                            ..imgXSize = xSize
+                            ..imgYSize = ySize;
+                          if (mounted) _previewSizeTick.value++;
+                        },
+                        isMounted: () => mounted,
+                        position: label,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      );
+    }
+
+    // 缩略图未就绪/无数据:给轻量时间浮标
+    final left = (pointerX - 34)
+        .clamp(0.0, math.max(0.0, barW - 68))
+        .toDouble();
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        Positioned(
+          left: left,
+          bottom: 44,
+          child: Container(
+            width: 68,
+            height: 28,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: const Color(0xD9141418),
+              borderRadius: BorderRadius.circular(7),
+            ),
+            child: Text(
+              label,
+              style: const TextStyle(color: Colors.white, fontSize: 12),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
   /// 弹幕设置:展开与视频页一致的弹幕样式面板
   Widget _danmakuSettingButton({double width = 38}) {
     return _barButton(
@@ -1062,9 +1456,32 @@ class _FeaturedFeedPageState extends State<FeaturedFeedPage> {
       width: width,
       onTap: () {
         _probeOpen.toggle();
+        if (_probeOpen.value) _feedOptOpen.value = false;
         _pokeBar();
       },
       icon: const Icon(Icons.tune, color: Colors.white, size: 22),
+    );
+  }
+
+  /// 播放增强开关面板入口:帧预览 / 高能进度条 / 自动续播 / 自动连播
+  Widget _feedOptionButton({double width = 38}) {
+    return Obx(
+      () => _barButton(
+        tooltip: '播放与预览设置',
+        width: width,
+        onTap: () {
+          _feedOptOpen.toggle();
+          if (_feedOptOpen.value) _probeOpen.value = false;
+          _pokeBar();
+        },
+        icon: Icon(
+          Icons.playlist_play_rounded,
+          color: _feedOptOpen.value
+              ? const Color(0xFFFB7299)
+              : Colors.white,
+          size: 24,
+        ),
+      ),
     );
   }
 
@@ -1394,6 +1811,307 @@ class _UpNameLinkState extends State<_UpNameLink> {
       );
     }
     return content;
+  }
+}
+
+/// 帧预览宿主:离开/松手后用 150ms 淡出再卸载子树,期间保留最后一帧不闪空;
+/// 悬停快速移动时只更新 targetSec,子树局部 AnimatedOpacity 过渡,不重建整页。
+class _SeekPreviewHost extends StatefulWidget {
+  const _SeekPreviewHost({
+    required this.barW,
+    required this.targetSec,
+    required this.builder,
+  });
+
+  final double barW;
+  final int targetSec;
+  final Widget Function(int sec) builder;
+
+  @override
+  State<_SeekPreviewHost> createState() => _SeekPreviewHostState();
+}
+
+class _SeekPreviewHostState extends State<_SeekPreviewHost> {
+  Timer? _hideTimer;
+  int _shownSec = -1;
+  bool _keepAlive = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _sync(widget.targetSec);
+  }
+
+  @override
+  void didUpdateWidget(covariant _SeekPreviewHost oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _sync(widget.targetSec);
+  }
+
+  void _sync(int target) {
+    if (target >= 0) {
+      _hideTimer?.cancel();
+      _hideTimer = null;
+      _shownSec = target;
+      _keepAlive = true;
+      return;
+    }
+    if (!_keepAlive || _hideTimer != null) return;
+    _hideTimer = Timer(const Duration(milliseconds: 150), () {
+      _hideTimer = null;
+      if (!mounted) return;
+      setState(() => _keepAlive = false);
+    });
+  }
+
+  @override
+  void dispose() {
+    _hideTimer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_keepAlive || _shownSec < 0) return const SizedBox.shrink();
+    return AnimatedOpacity(
+      opacity: widget.targetSec >= 0 ? 1.0 : 0.0,
+      duration: const Duration(milliseconds: 150),
+      curve: Curves.easeOut,
+      child: RepaintBoundary(
+        child: Obx(() => widget.builder(_shownSec)),
+      ),
+    );
+  }
+}
+
+/// 高能热度面积曲线(CustomPaint 贝塞尔平滑;Path 按 values 身份与 size 缓存,
+/// 播放 position 变化只重绘裁剪区与竖向游标,绝不重建 Path):
+/// - 底轨:低透明度主题粉/白面积 + 细线
+/// - 已观看覆盖区:clipRect 裁剪为主题粉(#FB7299)渐变面积 + 描边
+/// - 当前位置:一条主题色竖线游标
+class _DmTrendPainter extends CustomPainter {
+  _DmTrendPainter(this.values, this.progressRatio);
+
+  /// 已归一化到 [0, 1] 的热度序列
+  final List<double> values;
+
+  /// 当前播放进度 0..1
+  final double progressRatio;
+
+  static List<double>? _cachedValues;
+  static Size? _cachedSize;
+  static Path? _cachedLine;
+  static Path? _cachedFill;
+
+  static const Color _pink = Color(0xFFFB7299);
+
+  void _ensurePaths(Size size) {
+    if (identical(_cachedValues, values) &&
+        _cachedSize == size &&
+        _cachedLine != null &&
+        _cachedFill != null) {
+      return;
+    }
+    final line = Path();
+    final count = values.length;
+    if (count >= 2) {
+      final stepX = size.width / (count - 1);
+      double yAt(int i) =>
+          size.height - 1.2 - values[i].clamp(0.0, 1.0) * (size.height - 2.4);
+      line.moveTo(0, yAt(0));
+      for (var i = 1; i < count; i++) {
+        final prevX = (i - 1) * stepX;
+        final currX = i * stepX;
+        final prevY = yAt(i - 1);
+        final currY = yAt(i);
+        final midX = (prevX + currX) / 2;
+        line.cubicTo(midX, prevY, midX, currY, currX, currY);
+      }
+    }
+    final fill = Path.from(line)
+      ..lineTo(size.width, size.height)
+      ..lineTo(0, size.height)
+      ..close();
+
+    _cachedValues = values;
+    _cachedSize = size;
+    _cachedLine = line;
+    _cachedFill = fill;
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (values.length < 2 || size.width <= 0 || size.height <= 0) return;
+    _ensurePaths(size);
+    final line = _cachedLine!;
+    final fill = _cachedFill!;
+    final ratio = progressRatio.clamp(0.0, 1.0).toDouble();
+
+    // 1) 底轨:未观看部分低透明度面积 + 细描边 + 底线
+    canvas
+      ..drawPath(
+        fill,
+        Paint()..color = _pink.withValues(alpha: 0.14),
+      )
+      ..drawPath(
+        line,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.1
+          ..strokeJoin = StrokeJoin.round
+          ..strokeCap = StrokeCap.round
+          ..color = Colors.white.withValues(alpha: 0.38),
+      )
+      ..drawLine(
+        Offset(0, size.height - 0.6),
+        Offset(size.width, size.height - 0.6),
+        Paint()
+          ..strokeWidth = 1.0
+          ..color = Colors.white.withValues(alpha: 0.24),
+      );
+
+    // 2) 已观看覆盖区:裁剪绘制主题粉渐变面积与实线
+    if (ratio > 0) {
+      canvas
+        ..save()
+        ..clipRect(Rect.fromLTWH(0, 0, size.width * ratio, size.height))
+        ..drawPath(
+          fill,
+          Paint()
+            ..shader = LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [
+                _pink.withValues(alpha: 0.62),
+                _pink.withValues(alpha: 0.16),
+              ],
+            ).createShader(Rect.fromLTWH(0, 0, size.width, size.height)),
+        )
+        ..drawPath(
+          line,
+          Paint()
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1.5
+            ..strokeJoin = StrokeJoin.round
+            ..strokeCap = StrokeCap.round
+            ..color = _pink,
+        )
+        ..restore();
+    }
+
+    // 3) 当前播放位置竖线游标
+    final cx = size.width * ratio;
+    canvas.drawLine(
+      Offset(cx, 0.5),
+      Offset(cx, size.height),
+      Paint()
+        ..strokeWidth = 1.4
+        ..strokeCap = StrokeCap.round
+        ..color = _pink,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _DmTrendPainter oldDelegate) =>
+      !identical(oldDelegate.values, values) ||
+      oldDelegate.progressRatio != progressRatio;
+}
+
+/// 精选页播放增强开关面板(内联 Stack 渲染,不依赖 navigator)
+class _FeedOptionPanel extends StatelessWidget {
+  const _FeedOptionPanel({required this.controller, required this.onClose});
+
+  final FeatureFeedController controller;
+  final VoidCallback onClose;
+
+  @override
+  Widget build(BuildContext context) {
+    const titleStyle = TextStyle(color: Colors.white, fontSize: 13);
+    const subStyle = TextStyle(color: Colors.white54, fontSize: 11);
+    return Material(
+      color: const Color(0xF21E1E22),
+      borderRadius: BorderRadius.circular(12),
+      elevation: 8,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Expanded(
+                  child: Text(
+                    '播放与预览',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                IconButton(
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(),
+                  tooltip: '收起',
+                  onPressed: onClose,
+                  icon: const Icon(
+                    Icons.close,
+                    color: Colors.white70,
+                    size: 18,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 2),
+            Obx(
+              () => SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                activeThumbColor: const Color(0xFFFB7299),
+                title: const Text('帧预览', style: titleStyle),
+                subtitle: const Text('悬停或拖动进度条显示视频缩略图', style: subStyle),
+                value: controller.feedSeekPreview.value,
+                onChanged: controller.setFeedSeekPreview,
+              ),
+            ),
+            Obx(
+              () => SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                activeThumbColor: const Color(0xFFFB7299),
+                title: const Text('高能进度条', style: titleStyle),
+                subtitle: const Text('显示弹幕热度曲线,随播放条显隐平滑升降', style: subStyle),
+                value: controller.feedDmChart.value,
+                onChanged: controller.setFeedDmChart,
+              ),
+            ),
+            Obx(
+              () => SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                activeThumbColor: const Color(0xFFFB7299),
+                title: const Text('自动续播', style: titleStyle),
+                subtitle: const Text('再次刷到已看过的视频时从上次位置继续', style: subStyle),
+                value: controller.feedAutoResume.value,
+                onChanged: controller.setFeedAutoResume,
+              ),
+            ),
+            Obx(
+              () => SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                activeThumbColor: const Color(0xFFFB7299),
+                title: const Text('自动连播', style: titleStyle),
+                subtitle: const Text('当前视频播完后自动播放下一条', style: subStyle),
+                value: controller.feedAutoNext.value,
+                onChanged: controller.setFeedAutoNext,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 }
 

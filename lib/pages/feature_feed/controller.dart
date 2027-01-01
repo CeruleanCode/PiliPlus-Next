@@ -1,6 +1,12 @@
 import 'dart:async';
+import 'dart:collection' show LinkedHashMap;
+import 'dart:convert' show jsonDecode;
+import 'dart:math' as math;
+import 'dart:ui' as ui;
 
+import 'package:PiliPlus/http/browser_ua.dart';
 import 'package:PiliPlus/http/fav.dart';
+import 'package:PiliPlus/http/init.dart';
 import 'package:PiliPlus/http/loading_state.dart';
 import 'package:PiliPlus/models/common/rcmd_source.dart';
 import 'package:PiliPlus/http/video.dart';
@@ -8,13 +14,19 @@ import 'package:PiliPlus/models_new/video/video_detail/data.dart';
 import 'package:PiliPlus/models/model_rec_video_item.dart';
 import 'package:PiliPlus/models/common/video/video_type.dart';
 import 'package:PiliPlus/models/video/play/url.dart';
+import 'package:PiliPlus/models_new/video/video_pbp/data.dart';
+import 'package:PiliPlus/models_new/video/video_shot/data.dart';
 import 'package:PiliPlus/pages/rcmd/controller.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
 import 'package:PiliPlus/plugin/pl_player/models/data_source.dart';
+import 'package:PiliPlus/plugin/pl_player/models/play_status.dart';
 import 'package:PiliPlus/utils/accounts.dart';
 import 'package:PiliPlus/utils/global_data.dart';
+import 'package:PiliPlus/utils/storage.dart';
+import 'package:PiliPlus/utils/storage_key.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:PiliPlus/utils/video_utils.dart';
+import 'package:dio/dio.dart' show Options;
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
 
@@ -191,6 +203,466 @@ class FeatureFeedController extends GetxController {
 
   Timer? _frameFix;
 
+  // ---- 精选页播放器增强:帧预览 / 高能进度条 / 自动续播 / 自动连播 ----
+
+  static T _readBool<T extends Object>(String key, T defaultValue) {
+    final v = GStorage.setting.get(key, defaultValue: defaultValue);
+    return v is T ? v : defaultValue;
+  }
+
+  final RxBool feedSeekPreview = _readBool(
+    SettingBoxKey.featureFeedSeekPreview,
+    Pref.showSeekPreview,
+  ).obs;
+  final RxBool feedDmChart = _readBool(
+    SettingBoxKey.featureFeedDmChart,
+    Pref.showDmChart,
+  ).obs;
+  final RxBool feedDmChartAlways = _readBool(
+    SettingBoxKey.featureFeedDmChartAlways,
+    false,
+  ).obs;
+  final RxBool feedAutoResume = _readBool(
+    SettingBoxKey.featureFeedAutoResume,
+    true,
+  ).obs;
+  final RxBool feedAutoNext = _readBool(
+    SettingBoxKey.featureFeedAutoNext,
+    false,
+  ).obs;
+
+  /// 精选页是否在前台 tab 展示;切到主页/我的 tab 后不允许后台自动连播
+  bool isFeedVisible = true;
+
+  /// 连播回调由视图层注入(需要带动 PageView 一起翻页);返回后状态由播放器接管
+  FutureOr<void> Function()? onAutoNext;
+
+  final _watchProgress = GStorage.watchProgress;
+  String? _activeBvid;
+  int? _activeAid;
+  int? _activeCid;
+  int _activeTotalMs = 0;
+  DateTime _lastProgressWrite = DateTime.fromMillisecondsSinceEpoch(0);
+
+  /// 换源 token + 串行切源队列:PlPlayerController.setDataSource 内部无并发保护,
+  /// 快速连滑时旧任务若已进队列会在入口被 token 拦截,已在执行的 setDataSource
+  /// 完成后下一个只执行最后一次 session,互不覆盖 cid/position/dataSource。
+  int _playSession = 0;
+  Future<void> _switchChain = Future<void>.value();
+
+  Timer? _autoNextDelayTimer;
+  int _autoNextEpoch = 0;
+  DateTime _lastAutoNextAt = DateTime.fromMillisecondsSinceEpoch(0);
+
+  /// 自动续播恢复提示(毫秒),非空时视图短暂显示播放条与提示胶囊,3.5s 后自动消失
+  final RxnInt resumeNoticeMs = RxnInt();
+  Timer? _resumeNoticeTimer;
+
+  final Rx<LoadingState<VideoShotData>?> videoShot =
+      Rx<LoadingState<VideoShotData>?>(null);
+  final RxInt previewFrameIndex = 0.obs;
+  Map<String, ui.Image?> previewCache = <String, ui.Image?>{};
+  int _lastPreviewSec = 0;
+  int? _videoShotLoadingCid;
+
+  final Rx<LoadingState<List<double>>?> dmTrend =
+      Rx<LoadingState<List<double>>?>(null);
+
+  /// 与 [dmTrend] 配套的 cid,防止切换视频瞬间把上一条的高能曲线画到新进度条上
+  int? dmTrendCid;
+
+  /// 高能曲线 30 分钟 LRU(归一化结果;空列表表示“已确认无曲线/需回退普通进度条”)
+  static const Duration _dmTrendCacheTtl = Duration(minutes: 30);
+  static const int _dmTrendCacheCap = 64;
+  static final LinkedHashMap<int, ({List<double> values, DateTime cachedAt})>
+      _dmTrendLru = LinkedHashMap<int, ({List<double> values, DateTime cachedAt})>();
+  static final Map<int, Future<({List<double> values, DateTime cachedAt})?>>
+      _dmTrendInflight = <int, Future<({List<double> values, DateTime cachedAt})?>>{};
+
+  @override
+  void onInit() {
+    super.onInit();
+    playerController.addPositionListener(_onPlayerPosition);
+    playerController.addStatusLister(_onPlayerStatus);
+  }
+
+  void setFeedSeekPreview(bool value) {
+    feedSeekPreview.value = value;
+    GStorage.setting.put(SettingBoxKey.featureFeedSeekPreview, value);
+    if (value &&
+        (_activeCid == null || videoShot.value?.dataOrNull == null)) {
+      unawaited(
+        _loadVideoShot(_activeBvid, _activeCid, _playSession),
+      );
+    }
+  }
+
+  void setFeedDmChart(bool value) {
+    feedDmChart.value = value;
+    GStorage.setting.put(SettingBoxKey.featureFeedDmChart, value);
+    if (!value) {
+      feedDmChartAlways.value = false;
+      GStorage.setting.put(SettingBoxKey.featureFeedDmChartAlways, false);
+      return;
+    }
+    if (dmTrendCid != _activeCid || dmTrend.value == null) {
+      unawaited(
+        _loadDmTrend(
+          _activeBvid,
+          _activeAid,
+          _activeCid,
+          _playSession,
+          _activeTotalMs ~/ 1000,
+        ),
+      );
+    }
+  }
+
+  void setFeedDmChartAlways(bool value) {
+    feedDmChartAlways.value = value;
+    GStorage.setting.put(SettingBoxKey.featureFeedDmChartAlways, value);
+    if (value && !feedDmChart.value) {
+      setFeedDmChart(true);
+    }
+  }
+
+  void setFeedAutoResume(bool value) {
+    feedAutoResume.value = value;
+    GStorage.setting.put(SettingBoxKey.featureFeedAutoResume, value);
+  }
+
+  void setFeedAutoNext(bool value) {
+    feedAutoNext.value = value;
+    GStorage.setting.put(SettingBoxKey.featureFeedAutoNext, value);
+    if (!value) cancelPendingAutoNext();
+  }
+
+  /// 手动滑走 / 切视频 / 关闭开关时立即取消尚未执行的自动连播
+  void cancelPendingAutoNext() {
+    _autoNextEpoch++;
+    _autoNextDelayTimer?.cancel();
+    _autoNextDelayTimer = null;
+  }
+
+  void _onPlayerPosition(Duration position) {
+    if (isClosed || position.inMilliseconds <= 0) return;
+    final now = DateTime.now();
+    if (now.difference(_lastProgressWrite).inSeconds < 5) return;
+    _lastProgressWrite = now;
+    saveLocalProgress();
+  }
+
+  int? _readSavedMs(int cid, String? bvid) {
+    if (bvid != null && bvid.isNotEmpty) {
+      final v = _watchProgress.get('${bvid}_$cid');
+      if (v is int) return v;
+    }
+    final v = _watchProgress.get(cid.toString());
+    return v is int ? v : null;
+  }
+
+  /// 已播完判定阈值:片尾 5% 且夹在 [3s, 10s],落在此区间视为看完从头播
+  int _endThresholdMs(int totalMs) =>
+      math.min(10000, math.max(3000, (totalMs * 0.05).round()));
+
+  /// 把当前正在播放的视频实时进度写入本地 watchProgress(per-cid 与 bvid_cid 双键,
+  /// cid 键与视频详情页 #2916 的续播记录互通,不新建数据库)
+  void saveLocalProgress() {
+    final cid = _activeCid;
+    if (cid == null) return;
+    // PlPlayerController 是全局单例,被其它页面接管后不要写串号
+    if (playerController.cid != null && playerController.cid != cid) return;
+    var ms = playerController.positionInMilliseconds;
+    // positionInMilliseconds 在 player 尚未就绪时返回 0,回退到播放流维护的 position
+    if (ms <= 0) ms = playerController.position.value * 1000;
+    if (playerController.playerStatus.isCompleted) {
+      final totalMs = _activeTotalMs > 0
+          ? _activeTotalMs
+          : playerController.durationInMilliseconds;
+      if (totalMs > 0) ms = totalMs;
+    }
+    if (ms > 0) {
+      _watchProgress.put(cid.toString(), ms);
+      final bvid = _activeBvid;
+      if (bvid != null && bvid.isNotEmpty) {
+        _watchProgress.put('${bvid}_$cid', ms);
+      }
+    }
+  }
+
+  void _onPlayerStatus(PlayerStatus status) {
+    if (isClosed || !status.isCompleted) return;
+    saveLocalProgress();
+    if (!feedAutoNext.value || !isFeedVisible) return;
+    if (PlPlayerController.playOwner?.tag != 'featureFeed') return;
+    final now = DateTime.now();
+    // media_kit 在 open 边界偶发连发两次 completed,1.5s 内去重防止连跳两集
+    if (now.difference(_lastAutoNextAt).inMilliseconds < 1500) return;
+    _lastAutoNextAt = now;
+    final epoch = ++_autoNextEpoch;
+    _autoNextDelayTimer?.cancel();
+    // 450ms 后执行;期间手动滑走会 cancelPendingAutoNext 取消本次切条
+    _autoNextDelayTimer = Timer(const Duration(milliseconds: 450), () {
+      _autoNextDelayTimer = null;
+      if (isClosed || epoch != _autoNextEpoch) return;
+      if (!feedAutoNext.value || !isFeedVisible) return;
+      if (PlPlayerController.playOwner?.tag != 'featureFeed') return;
+      if (playerController.cid != _activeCid) return;
+      final cb = onAutoNext;
+      if (cb != null) {
+        unawaited(Future<void>(() async {
+          try {
+            await cb();
+          } catch (_) {
+            // 连播失败保持当前页停住即可,不阻断后续手动切页
+          }
+        }));
+      }
+    });
+  }
+
+  Future<void> _loadVideoShot(String? bvid, int? cid, int session) async {
+    if (bvid == null || cid == null) return;
+    if (_videoShotLoadingCid == cid) return;
+    _videoShotLoadingCid = cid;
+    videoShot.value = LoadingState.loading();
+    try {
+      final res = await VideoHttp.videoshot(bvid: bvid, cid: cid);
+      if (isClosed || session != _playSession || cid != _activeCid) return;
+      videoShot.value = res;
+      if (res case Success<VideoShotData>()) {
+        updatePreviewFrame(_lastPreviewSec);
+      }
+    } catch (_) {
+      if (isClosed || session != _playSession || cid != _activeCid) return;
+      videoShot.value = const Error(null);
+    } finally {
+      if (_videoShotLoadingCid == cid) _videoShotLoadingCid = null;
+    }
+  }
+
+  /// 拖动/悬停到 [seconds] 时同步更新帧预览索引:二分查找 O(log n),只改 RxInt,
+  /// 不触发网络请求、不排队异步任务,不会随快速移动堆积。
+  void updatePreviewFrame(int seconds) {
+    _lastPreviewSec = seconds;
+    final st = videoShot.value;
+    if (st == null) {
+      if (feedSeekPreview.value) {
+        unawaited(_loadVideoShot(_activeBvid, _activeCid, _playSession));
+      }
+      return;
+    }
+    final data = st.dataOrNull;
+    if (data == null || data.index.length <= 1 || data.image.isEmpty) return;
+    final list = data.index;
+    var lo = 0;
+    var hi = list.length;
+    while (lo < hi) {
+      final mid = (lo + hi) >> 1;
+      if (list[mid] <= seconds) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    final maxFrame = math.max(0, list.length - 2);
+    final idx = (lo - 2).clamp(0, maxFrame);
+    if (previewFrameIndex.value != idx) {
+      previewFrameIndex.value = idx;
+    }
+  }
+
+  void clearPreviewCache() {
+    final old = previewCache;
+    previewCache = <String, ui.Image?>{};
+    // 延后回收,避免上一帧仍在 paint 的 ui.Image 被立即 dispose
+    unawaited(Future<void>.delayed(const Duration(seconds: 3), () {
+      for (final img in old.values) {
+        img?.dispose();
+      }
+    }));
+  }
+
+  Future<List<double>> _loadDmTrend(
+    String? bvid,
+    int? aid,
+    int? cid,
+    int session,
+    int expectedSec,
+  ) async {
+    if (bvid == null || cid == null) return const <double>[];
+    dmTrendCid = null;
+    if (session == _playSession && !isClosed) {
+      dmTrend.value = LoadingState.loading();
+    }
+    try {
+      final values = await _getDmTrendNormalized(
+        bvid: bvid,
+        aid: aid,
+        cid: cid,
+        expectedSec: expectedSec,
+      );
+      if (isClosed || session != _playSession || cid != _activeCid) {
+        return const <double>[];
+      }
+      dmTrendCid = cid;
+      dmTrend.value = Success(values);
+      return values;
+    } catch (_) {
+      if (isClosed || session != _playSession || cid != _activeCid) {
+        return const <double>[];
+      }
+      // 接口失败静默回退普通进度条,不弹错误提示
+      dmTrendCid = cid;
+      dmTrend.value = const Success(<double>[]);
+      return const <double>[];
+    }
+  }
+
+  Future<List<double>> _getDmTrendNormalized({
+    required String bvid,
+    required int? aid,
+    required int cid,
+    required int expectedSec,
+  }) async {
+    final now = DateTime.now();
+    final hit = _dmTrendLru[cid];
+    if (hit != null) {
+      if (now.difference(hit.cachedAt) < _dmTrendCacheTtl) {
+        // LRU touch:移到末尾
+        _dmTrendLru.remove(cid);
+        _dmTrendLru[cid] = hit;
+        return hit.values;
+      }
+      _dmTrendLru.remove(cid);
+    }
+
+    final inflight = _dmTrendInflight[cid];
+    if (inflight != null) {
+      return (await inflight)?.values ?? const <double>[];
+    }
+
+    final fut = _fetchDmTrendEntry(
+      bvid: bvid,
+      aid: aid,
+      cid: cid,
+      expectedSec: expectedSec,
+    );
+    _dmTrendInflight[cid] = fut;
+    try {
+      final entry = await fut;
+      if (entry != null) {
+        _dmTrendLru.remove(cid);
+        _dmTrendLru[cid] = entry;
+        while (_dmTrendLru.length > _dmTrendCacheCap) {
+          _dmTrendLru.remove(_dmTrendLru.keys.first);
+        }
+      }
+      return entry?.values ?? const <double>[];
+    } finally {
+      _dmTrendInflight.remove(cid);
+    }
+  }
+
+  /// 拉取并一次性归一化;返回 null 表示网络类失败(不进 30min LRU,下次可重试);
+  /// 返回空 values 表示确定无曲线/有章节/时长不符,进 LRU 避免反复打接口。
+  Future<({List<double> values, DateTime cachedAt})?> _fetchDmTrendEntry({
+    required String bvid,
+    required int? aid,
+    required int cid,
+    required int expectedSec,
+  }) async {
+    final now = DateTime.now();
+    try {
+      // 有章节或互动分 P 节点时不画线性热度曲线;playInfo 失败不阻断 pbp 请求
+      try {
+        final info = await VideoHttp.playInfo(bvid: bvid, cid: cid);
+        final data = info.dataOrNull;
+        if (data != null) {
+          final hasChapter =
+              data.viewPoints != null && data.viewPoints!.isNotEmpty;
+          final isStein = data.interaction?.graphVersion != null;
+          if (hasChapter || isStein) {
+            return (values: const <double>[], cachedAt: now);
+          }
+        }
+      } catch (_) {}
+
+      final res = await Request().get(
+        'https://bvc.bilivideo.com/pbp/data',
+        queryParameters: {
+          'aid': ?aid,
+          'bvid': bvid,
+          'cid': cid,
+          'r': 'loader',
+        },
+        options: Options(
+          headers: {
+            'user-agent': BrowserUa.pc,
+            'origin': 'https://www.bilibili.com',
+            'referer': 'https://www.bilibili.com/video/$bvid',
+          },
+        ),
+      );
+
+      Map<String, dynamic>? jsonMap;
+      final rawData = res.data is String ? jsonDecode(res.data as String) : res.data;
+      if (rawData is Map) {
+        final rootMap = rawData.cast<String, dynamic>();
+        final directParams = rootMap['params'];
+        if (directParams is Map && directParams['data'] is Map) {
+          jsonMap = (directParams['data'] as Map).cast<String, dynamic>();
+        }
+        if (jsonMap == null) {
+          final modules = rootMap['modules'] as List?;
+          final modParams = modules?.firstOrNull?['params'];
+          if (modParams is Map && modParams['data'] is Map) {
+            jsonMap = (modParams['data'] as Map).cast<String, dynamic>();
+          }
+        }
+        jsonMap ??= rootMap;
+      }
+      if (jsonMap == null) return (values: const <double>[], cachedAt: now);
+
+      final pbp = PbpData.fromJson(jsonMap);
+      var stepSec = pbp.stepSec ?? 0;
+      List<double> rawList = pbp.events?.eDefault ?? const <double>[];
+      if (stepSec == 0 || rawList.isEmpty) {
+        final ev = jsonMap['events'];
+        final defList = ev is Map ? ev['default'] : null;
+        final rawStep = jsonMap['step_sec'] ?? jsonMap['stepSec'];
+        if (rawStep is num) stepSec = rawStep.toInt();
+        if (defList is List) {
+          rawList = [for (final e in defList) (e as num).toDouble()];
+        }
+      }
+      if (stepSec <= 0 || rawList.isEmpty) {
+        return (values: const <double>[], cachedAt: now);
+      }
+
+      // 数据与视频时长明显不符(串 cid / 截断数据)时回退普通进度条
+      if (expectedSec > 0) {
+        final coveredSec = stepSec * rawList.length;
+        if (coveredSec < expectedSec * 0.45 ||
+            coveredSec > expectedSec * 2.2 + 30) {
+          return (values: const <double>[], cachedAt: now);
+        }
+      }
+
+      var maxVal = 0.0;
+      for (final v in rawList) {
+        if (v > maxVal) maxVal = v;
+      }
+      if (maxVal <= 0) return (values: const <double>[], cachedAt: now);
+      final normalized = [
+        for (final v in rawList) (v / maxVal).clamp(0.0, 1.0).toDouble(),
+      ];
+      return (values: List<double>.unmodifiable(normalized), cachedAt: now);
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// 注册"自动播放"回调。
   ///
   /// **这一步不能省**:`PlPlayerController.setDataSource(autoplay: true)` 内部
@@ -216,36 +688,124 @@ class FeatureFeedController extends GetxController {
   /// 2. **首帧补救**:setDataSource 之后播放器可能已经建好纹理但宽高仍是
   ///    0x0,此时画面是一层均匀的浅色(用户描述为"糊了一层白")。上游那个
   ///    兜底要等 10 秒且只在播放中生效,这里提前主动重开输出。
-  Future<void> playAt(int index, {bool autoplay = true}) async {
-    if (index < 0 || index >= feedList.length) return;
+  Future<void> playAt(int index, {bool autoplay = true}) {
+    if (index < 0 || index >= feedList.length) return Future<void>.value();
+    final session = ++_playSession;
+    cancelPendingAutoNext();
     _frameFix?.cancel();
+
+    final prev = _switchChain.catchError((Object _) {});
+    final completer = Completer<void>();
+    _switchChain = prev.then((_) async {
+      try {
+        await _runPlaySession(index, autoplay: autoplay, session: session);
+      } catch (_) {
+        // 错误已在 _runPlaySession 内落入 playerError,这里兜底防止链条断掉
+      } finally {
+        if (!completer.isCompleted) completer.complete();
+      }
+    });
+    return completer.future;
+  }
+
+  Future<void> _runPlaySession(
+    int index, {
+    required bool autoplay,
+    required int session,
+  }) async {
+    // 排队期间用户已滑到更新的视频:整条任务直接跳过,不碰播放器也不发请求
+    if (isClosed || session != _playSession) return;
+    final item = feedList[index];
+
+    // 切走前记录上一条本地进度(此刻 playerController.cid 仍是上一条)
+    saveLocalProgress();
     playerError.value = '';
+
     try {
-      final source = await buildSource(index).timeout(
+      final built = await _buildPlaySource(index).timeout(
         const Duration(seconds: 20),
       );
-      if (source == null) {
+      if (isClosed || session != _playSession) return;
+      if (built == null) {
         playerError.value = '这条推荐暂时取不到播放地址';
         return;
       }
-      final item = feedList[index];
+      final totalMs = (built.timeLength != null && built.timeLength! > 0)
+          ? built.timeLength!
+          : (item.duration > 0 ? item.duration * 1000 : 0);
+
+      // 正式换源前保存一次最新位置并切换会话归属
+      saveLocalProgress();
+      _activeBvid = item.bvid;
+      _activeAid = item.aid;
+      _activeCid = item.cid;
+      _activeTotalMs = totalMs;
+
+      // 切下一条时重置帧预览缓存与高能曲线状态
+      clearPreviewCache();
+      videoShot.value = null;
+      previewFrameIndex.value = 0;
+      _lastPreviewSec = 0;
+      dmTrend.value = null;
+      dmTrendCid = null;
+      resumeNoticeMs.value = null;
+      _resumeNoticeTimer?.cancel();
+
+      // 自动续播:读 bvid+cid(或 cid)本地进度,已播完(片尾阈值内)从头播
+      var seekTo = Duration.zero;
+      final cid = item.cid;
+      if (feedAutoResume.value && cid != null && totalMs > 0) {
+        final saved = _readSavedMs(cid, item.bvid);
+        if (saved != null &&
+            saved > 0 &&
+            saved < totalMs - _endThresholdMs(totalMs)) {
+          seekTo = Duration(milliseconds: saved);
+        }
+      }
+
       await playerController
           .setDataSource(
-            source,
+            built.source,
             autoplay: autoplay,
-            seekTo: Duration.zero,
+            seekTo: seekTo,
+            duration: totalMs > 0 ? Duration(milliseconds: totalMs) : null,
             // aid/bvid/cid 必须带上:播放器心跳走
             // VideoHttp.heartBeat(cid: required Object, ...),
-            // 不传就每 5 秒抛一次 "type 'Null' is not a subtype of type 'Object'",
-            // 顺带也补不上播放历史与进度。
+            // 不传就每 5 秒抛一次 "type 'Null' is not a subtype of type 'Object'"。
             aid: item.aid,
             bvid: item.bvid,
             cid: item.cid,
             videoType: VideoType.ugc,
           )
           .timeout(const Duration(seconds: 30));
+      if (isClosed || session != _playSession) return;
+
+      // 续播恢复成功:短暂亮出播放条 + 显示“已从上次位置继续”提示
+      if (seekTo.inMilliseconds > 0) {
+        resumeNoticeMs.value = seekTo.inMilliseconds;
+        _resumeNoticeTimer = Timer(const Duration(milliseconds: 3500), () {
+          resumeNoticeMs.value = null;
+        });
+      }
+
       _fixFirstFrame(index);
+      if (feedDmChart.value) {
+        unawaited(
+          _loadDmTrend(
+            item.bvid,
+            item.aid,
+            item.cid,
+            session,
+            (totalMs / 1000).round(),
+          ),
+        );
+      }
+      // 预拉体积很小的帧预览索引,真正雪碧图在首次悬停/拖动时才下载
+      if (feedSeekPreview.value) {
+        unawaited(_loadVideoShot(item.bvid, item.cid, session));
+      }
     } catch (e) {
+      if (isClosed || session != _playSession) return;
       playerError.value = '$e';
     }
   }
@@ -277,6 +837,13 @@ class FeatureFeedController extends GetxController {
 
   /// 取指定视频的播放地址(默认画质,音视频分离)
   Future<NetworkSource?> buildSource(int index) async {
+    final built = await _buildPlaySource(index);
+    return built?.source;
+  }
+
+  Future<({NetworkSource source, int? timeLength})?> _buildPlaySource(
+    int index,
+  ) async {
     final item = feedList[index];
     if (item.bvid == null || item.cid == null) {
       return null;
@@ -290,7 +857,10 @@ class FeatureFeedController extends GetxController {
       videoType: VideoType.ugc,
     );
     if (res case Success(:final response)) {
-      return _pickSource(response);
+      final source = _pickSource(response);
+      if (source != null) {
+        return (source: source, timeLength: response.timeLength);
+      }
     }
     return null;
   }
@@ -568,10 +1138,21 @@ class FeatureFeedController extends GetxController {
 
   @override
   void onClose() {
+    _playSession++;
     _frameFix?.cancel();
+    cancelPendingAutoNext();
+    _resumeNoticeTimer?.cancel();
+    playerController.removePositionListener(_onPlayerPosition);
+    playerController.removeStatusLister(_onPlayerStatus);
+    saveLocalProgress();
     playerController
       ..pause(notify: false)
       ..dispose();
+    final cache = previewCache;
+    previewCache = <String, ui.Image?>{};
+    for (final img in cache.values) {
+      img?.dispose();
+    }
     super.onClose();
   }
 }

@@ -298,7 +298,7 @@ class PgcIntroController extends CommonIntroController {
         ..bvid = bvid
         ..aid = aid
         ..cid.value = cid
-        ..queryVideoUrl();
+        ..queryVideoUrl(resumeLocal: true);
       if (cover != null && cover.isNotEmpty) {
         videoDetailCtr.cover.value = cover;
       }

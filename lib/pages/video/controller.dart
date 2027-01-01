@@ -288,6 +288,11 @@ class VideoDetailController extends GetxController
 
   late final watchProgress = GStorage.watchProgress;
   void cacheLocalProgress() {
+    // PlPlayerController 是全局单例:若播放器已被其它页面接管,不要把别人
+    // 的实时进度写进本视频 cid 名下
+    if (plPlayerController.cid != null && plPlayerController.cid != cid.value) {
+      return;
+    }
     if (plPlayerController.playerStatus.isCompleted) {
       watchProgress.put(
         cid.value.toString(),
@@ -825,6 +830,7 @@ class VideoDetailController extends GetxController
   Future<void> queryVideoUrl({
     bool fromReset = false,
     bool autoFullScreenFlag = false,
+    bool resumeLocal = false,
   }) async {
     if (isFileSource) {
       return initPlayerIfNeeded(autoFullScreenFlag);
@@ -832,16 +838,21 @@ class VideoDetailController extends GetxController
     if (isQuerying) {
       return;
     }
+    if (fromReset) cacheLocalProgress();
     isQuerying = true;
     try {
-      await _queryVideoUrl(fromReset, autoFullScreenFlag);
+      await _queryVideoUrl(fromReset, autoFullScreenFlag, resumeLocal);
     } finally {
       isQuerying = false;
     }
   }
 
   @pragma('vm:prefer-inline')
-  Future<void> _queryVideoUrl(bool fromReset, bool autoFullScreenFlag) async {
+  Future<void> _queryVideoUrl(
+    bool fromReset,
+    bool autoFullScreenFlag,
+    bool resumeLocal,
+  ) async {
     if (plPlayerController.enableSponsorBlock && isBlock && !fromReset) {
       querySponsorBlock(bvid: bvid, cid: cid.value);
     }
@@ -870,19 +881,30 @@ class VideoDetailController extends GetxController
 
       volume = data.volume;
 
-      if (!fromReset) {
+      if (fromReset) {
+        // 重载视频/切 CDN/切语言没有走 onReset,要留在当前实时位置;
+        // playedTime 只是上次 playerInit 的快照,watchProgress 更是旧值
+        final posMs = plPlayerController.positionInMilliseconds;
+        final ms = posMs > 0 ? posMs : (playedTime?.inMilliseconds ?? 0);
+        defaultST = ms > 0 ? Duration(milliseconds: ms) : null;
+      } else if (resumeLocal) {
+        // returning to a part (resumeLocal): the server history only tracks the
+        // last watched part, so resume from the per-cid local record (#2916);
+        // 已看到片尾的分 P 从头播,避免 seek 到末尾立即再次 completed
+        final totalMs = data.timeLength ?? 0;
+        final localMs = watchProgress.get(cid.value.toString());
+        final ms = localMs != null && localMs > 0 ? localMs : data.lastPlayTime;
+        if (ms > 0 && (totalMs <= 0 || ms < totalMs - 1500)) {
+          defaultST = Duration(milliseconds: ms);
+        } else {
+          defaultST = Duration.zero;
+        }
+      } else {
         final progress = args.remove('progress');
         if (progress != null) {
           defaultST = Duration(milliseconds: progress);
         } else {
           defaultST = Duration(milliseconds: data.lastPlayTime);
-        }
-      } else {
-        // returning to a part (fromReset): the server history only tracks the
-        // last watched part, so resume from the per-cid local record (#2916)
-        if (watchProgress.get(cid.value.toString()) case final int ms?
-            when ms > 0) {
-          defaultST = Duration(milliseconds: ms);
         }
       }
 
@@ -1263,8 +1285,8 @@ class VideoDetailController extends GetxController
 
   @override
   void onClose() {
-    cid.close();
     cacheLocalProgress();
+    cid.close();
     introScrollCtr?.dispose();
     introScrollCtr = null;
     tabCtr.dispose();

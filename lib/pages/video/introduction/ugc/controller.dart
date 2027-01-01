@@ -544,7 +544,7 @@ class UgcIntroController extends CommonIntroController with ReloadMixin {
         ..bvid = bvid
         ..aid = aid
         ..cid.value = cid
-        ..queryVideoUrl();
+        ..queryVideoUrl(resumeLocal: true);
 
       if (lastBvid != bvid) {
         reload = true;
